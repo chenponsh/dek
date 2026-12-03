@@ -14,7 +14,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit
 
 INDEX_VERSION = 4
-BUILDER_VERSION = "4"
+BUILDER_VERSION = "5"
 WIKILINK_RE = re.compile(r"!?\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
 SEGMENT_RE = re.compile(r"[a-z0-9]+|[\u3400-\u9fff]+", re.IGNORECASE)
 TITLE_TOKEN_WEIGHT = 6
@@ -102,6 +102,46 @@ def _git_last_updates(vault: Path) -> dict[str, str]:
             current = line[2:].strip()
         elif line and current and line not in result:
             result[line] = current
+    return result
+
+
+def _load_git_updates(vault: Path, manifest: Path | None) -> dict[str, str]:
+    """Load builder-derived Git timestamps, or query Git for local builds.
+
+    Production builds run from an approved ``git archive`` without a ``.git``
+    directory.  The isolated builder therefore derives this small manifest
+    from the approval-bound clone before extracting the archive.
+    """
+    if manifest is None:
+        return _git_last_updates(vault)
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("invalid Git update manifest")
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid Git update manifest") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("invalid Git update manifest")
+    result: dict[str, str] = {}
+    for relative, timestamp in payload.items():
+        if not isinstance(relative, str) or not isinstance(timestamp, str):
+            raise ValueError("invalid Git update manifest entry")
+        path = Path(relative)
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or len(path.parts) < 2
+            or path.parts[0] != "wiki"
+            or path.suffix != ".md"
+        ):
+            raise ValueError("invalid Git update manifest path")
+        try:
+            parsed = datetime.fromisoformat(timestamp)
+        except ValueError as exc:
+            raise ValueError("invalid Git update manifest timestamp") from exc
+        if parsed.tzinfo is None:
+            raise ValueError("Git update manifest timestamp lacks timezone")
+        result[path.as_posix()] = timestamp
     return result
 
 
@@ -228,12 +268,12 @@ def _source_evidence(
     return sorted(urls), status, sorted(names), sorted(types)
 
 
-def build_index(vault: Path, output: Path) -> dict[str, Any]:
+def build_index(vault: Path, output: Path, *, git_updates_manifest: Path | None = None) -> dict[str, Any]:
     vault = vault.resolve(strict=True)
     wiki_root = (vault / "wiki").resolve(strict=True)
     source_root = vault / "source"
     catalog = _source_catalog(source_root)
-    git_updates = _git_last_updates(vault)
+    git_updates = _load_git_updates(vault, git_updates_manifest)
     docs: list[dict[str, Any]] = []
     for path in _safe_markdown_files(wiki_root):
         if _is_excluded_path(path.relative_to(wiki_root)):
@@ -273,6 +313,7 @@ def build_index(vault: Path, output: Path) -> dict[str, Any]:
             "builder_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "input_sha256": _input_digest(vault, (wiki_root, source_root)),
             "document_count": len(docs),
+            "git_update_count": sum(document["updated_at"] is not None for document in docs),
         },
         "documents": docs,
     }

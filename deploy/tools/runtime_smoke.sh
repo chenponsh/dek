@@ -76,7 +76,22 @@ index = json.loads(raw)
 documents = index.get("documents", [])
 if index.get("metadata", {}).get("document_count") != len(documents):
     raise SystemExit("RUNTIME CHECK FAILED: knowledge index document count differs")
-print(f"RUNTIME INDEX OK: sequence={active['sequence']} documents={len(documents)}")
+metadata = index.get("metadata", {})
+git_update_count = sum(document.get("updated_at") is not None for document in documents)
+if metadata.get("git_update_count", git_update_count) != git_update_count:
+    raise SystemExit("RUNTIME CHECK FAILED: knowledge index Git update count differs")
+try:
+    builder_version = int(metadata.get("builder_version", 0))
+except (TypeError, ValueError):
+    raise SystemExit("RUNTIME CHECK FAILED: knowledge index builder version is invalid")
+if documents and builder_version >= 5 and git_update_count == 0:
+    raise SystemExit("RUNTIME CHECK FAILED: production index lost all Git update timestamps")
+if documents and git_update_count == 0:
+    print("RUNTIME WARNING: legacy index has no Git update timestamps; the next reviewed publication will repair it")
+print(
+    f"RUNTIME INDEX OK: sequence={active['sequence']} documents={len(documents)} "
+    f"git_updates={git_update_count} builder={builder_version}"
+)
 PY
 
 /usr/bin/git bundle verify "$bundle" >/dev/null 2>&1 || fail "review repository bundle is invalid"

@@ -253,18 +253,21 @@ class BundleBoundarySliceTests(unittest.TestCase):
                       "commit":commit,"tree":tree,"bundle_sha256":hashlib.sha256(bundle.read_bytes()).hexdigest()}
             canonical=b"dek-approved-bundle-v2\0"+json.dumps(approval,sort_keys=True,separators=(",",":")).encode()
             key=Ed25519PrivateKey.generate(); (package/"approval.json").write_text(json.dumps(approval)); (package/"approval.sig").write_bytes(key.sign(canonical))
-            observed=[]
+            observed=[]; observed_updates={}
             def runner(command,*,cwd=None,**unused):
                 observed.append((command,Path(cwd)))
                 if "web.site" in command:
                     output=Path(command[command.index("--output")+1]); output.mkdir(parents=True); (output/"index.html").write_text("ok")
                 if "qa.dek_qa.build_index" in command:
+                    manifest=Path(command[command.index("--git-updates-manifest")+1])
+                    observed_updates.update(json.loads(manifest.read_text()))
                     output=Path(command[command.index("--output")+1]); output.write_text('{"version":4,"documents":[]}')
                 return b""
             output=root/"output"; BundleBuilder(key.public_key(),runner=runner).build(package,output)
             self.assertTrue(observed)
             self.assertTrue(all(path.name=="snapshot" for _,path in observed))
             self.assertFalse(any(path==repo for _,path in observed))
+            self.assertIn("wiki/a.md", observed_updates)
             self.assertTrue((output/"approval.sig").is_file())
 
     def test_reviewer_refreshes_its_own_clone_from_atomic_bundle(self):
@@ -381,6 +384,16 @@ class ActivationSliceTests(unittest.TestCase):
 
 
 class DeploymentContractTests(unittest.TestCase):
+    def test_root_operational_backup_is_offline_and_capability_bounded(self):
+        unit = Path("deploy/ops-systemd/dek-operational-backup.service").read_text(encoding="utf-8")
+        self.assertIn("User=root", unit)
+        self.assertIn("CapabilityBoundingSet=CAP_DAC_READ_SEARCH", unit)
+        self.assertIn("AmbientCapabilities=CAP_DAC_READ_SEARCH", unit)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX", unit)
+        self.assertIn("ProtectSystem=strict", unit)
+        self.assertNotIn("/var/lib/dek-review/secrets", unit)
+        self.assertNotIn("/var/lib/dek-web/secrets", unit)
+
     def test_obsolete_privileged_candidates_are_absent(self):
         for path in ("deploy/stage_a.py", "deploy/stage_a_inventory.py", "deploy/deployment_controller.py",
                      "deploy/deployment-controller.json", "deploy/systemd/dek-deployment-controller.service",

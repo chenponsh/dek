@@ -1,0 +1,27 @@
+[Unit]
+Description=Back up critical DEK operational state
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I /opt/dek-review/app/deploy/tools/backup_critical_state.py
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/backups/dek-operational
+ReadOnlyPaths=/var/lib/dek-review/decisions /var/lib/dek-review/state /var/lib/dek-review/input /var/lib/dek-web/chat-history /var/lib/dek-web/user-documents /var/lib/dek-activate/control

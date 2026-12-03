@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily critical DEK state backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Shanghai
+RandomizedDelaySec=15m
+Persistent=true
+Unit=dek-operational-backup.service
+
+[Install]
+WantedBy=timers.target

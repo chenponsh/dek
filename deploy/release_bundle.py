@@ -763,7 +763,7 @@ class BundleBuilder:
         ("/var/lib/dek-qa/venv/bin/python","-m","unittest","discover","-s","qa/tests","-v"),
         ("/usr/bin/python3","-m","ingestion.automation.audit","--root","{snapshot}"),
         ("/var/lib/dek-qa/venv/bin/python","-m","web.site","--vault","{snapshot}","--output","{output}/site"),
-        ("/var/lib/dek-qa/venv/bin/python","-m","qa.dek_qa.build_index","--vault","{snapshot}","--output","{output}/dek-kb.json"),
+        ("/var/lib/dek-qa/venv/bin/python","-m","qa.dek_qa.build_index","--vault","{snapshot}","--output","{output}/dek-kb.json","--git-updates-manifest","{snapshot}/.dek-git-updates.json"),
     )
     def __init__(self, approval_key: Ed25519PublicKey, runner=_run): self.approval_key, self.runner=approval_key, runner
 
@@ -800,6 +800,20 @@ class BundleBuilder:
                 for member in tar.getmembers():
                     if not (member.isfile() or member.isdir()) or member.name.startswith("/") or ".." in Path(member.name).parts: raise BundleError("unsafe Git archive")
                 tar.extractall(snapshot,filter="data")
+            # The extracted, approval-bound snapshot deliberately has no .git
+            # directory.  Preserve only the per-wiki-file last-commit times
+            # needed by the read-only index, derived from the verified commit.
+            history=_run((*GIT,"-c","core.quotePath=false","log","--format=@@%cI","--name-only",commit,"--","wiki"),cwd=private_snapshot).decode()
+            current=""; git_updates={}
+            for line in history.splitlines():
+                if line.startswith("@@"):
+                    current=line[2:].strip()
+                elif line and current and line not in git_updates:
+                    git_updates[line]=current
+            (snapshot/".dek-git-updates.json").write_text(
+                json.dumps(git_updates,sort_keys=True,separators=(",",":"))+"\n",
+                encoding="utf-8",
+            )
             for command in self.FIXED_COMMANDS:
                 expanded=tuple(part.format(snapshot=str(snapshot),output=str(output)) for part in command)
                 self.runner(expanded,cwd=snapshot)

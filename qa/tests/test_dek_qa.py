@@ -344,10 +344,11 @@ class DekQaTests(unittest.TestCase):
         second = build_index(self.root, second_index)
 
         self.assertEqual(first["metadata"], second["metadata"])
-        self.assertEqual(first["metadata"]["builder_version"], "4")
+        self.assertEqual(first["metadata"]["builder_version"], "5")
         self.assertRegex(first["metadata"]["input_sha256"], r"^[0-9a-f]{64}$")
         self.assertRegex(first["metadata"]["builder_sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(first["metadata"]["document_count"], len(first["documents"]))
+        self.assertEqual(first["metadata"]["git_update_count"], 0)
 
     def test_index_created_private(self):
         self.assertEqual(stat.S_IMODE(self.index.stat().st_mode), 0o600)
@@ -436,6 +437,31 @@ class DekQaTests(unittest.TestCase):
         self.assertEqual(item["source_names"], ["测试材料"])
         self.assertEqual(item["source_types"], ["第三方整理"])
         self.assertEqual(item["source_status"], "verified")
+
+    def test_archive_build_uses_builder_derived_git_update_manifest(self):
+        manifest = self.root / ".dek-git-updates.json"
+        manifest.write_text(
+            json.dumps({"wiki/01_注册/0101-0001.md": "2026-09-08T09:10:11+08:00"}),
+            encoding="utf-8",
+        )
+
+        payload = build_index(self.root, self.index, git_updates_manifest=manifest)
+
+        recent = KnowledgeBase(self.index).dek_kb_recent(days=7, as_of="2026-09-09")
+        self.assertEqual(payload["metadata"]["builder_version"], "5")
+        self.assertEqual(payload["metadata"]["git_update_count"], 1)
+        self.assertEqual(recent["knowledge_base_update_count"], 1)
+        self.assertEqual(recent["knowledge_base_updates"][0]["updated_at"], "2026-09-08T09:10:11+08:00")
+
+    def test_git_update_manifest_rejects_unsafe_paths_and_naive_timestamps(self):
+        manifest = self.root / ".dek-git-updates.json"
+        for payload in (
+            {"../wiki/escape.md": "2026-09-08T09:10:11+08:00"},
+            {"wiki/01_注册/0101-0001.md": "2026-09-08T09:10:11"},
+        ):
+            manifest.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_index(self.root, self.index, git_updates_manifest=manifest)
 
     def test_search_requires_meaningful_token_without_crossing_boundaries(self):
         note = self.root / "wiki" / "01_注册" / "0101-0002.md"
