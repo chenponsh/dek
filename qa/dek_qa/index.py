@@ -459,10 +459,34 @@ class KnowledgeBase:
 
     def dek_kb_recent(
         self, days: int = 7, as_of: str | None = None, limit: int = 20,
-        since: str | None = None, until: str | None = None,
+        since: str | None = None, until: str | None = None, latest: bool = False,
     ) -> dict[str, Any]:
-        """The last `days` days, or the exact date range since..until (inclusive) when given."""
-        if since or until:
+        """A recent date window, an exact range, or the latest publication date with content."""
+        publication_dates: set[str] = set()
+        update_dates: set[str] = set()
+        for doc in self._documents.values():
+            for field, target in (
+                ("publication_date", publication_dates),
+                ("updated_at", update_dates),
+            ):
+                value = doc.get(field)
+                if not value:
+                    continue
+                try:
+                    observed = date.fromisoformat(value[:10])
+                except (TypeError, ValueError):
+                    continue
+                target.add(observed.isoformat())
+        latest_publication_date = max(publication_dates, default="")
+        latest_knowledge_base_update_date = max(update_dates, default="")
+
+        if latest:
+            end = date.fromisoformat(latest_publication_date) if latest_publication_date else (
+                date.fromisoformat(as_of) if as_of else datetime.now().astimezone().date()
+            )
+            start = end
+            days = 1
+        elif since or until:
             end = date.fromisoformat(until) if until else (date.fromisoformat(as_of) if as_of else datetime.now().astimezone().date())
             start = date.fromisoformat(since) if since else date.min
             days = (end - start).days + 1 if since else None
@@ -507,6 +531,9 @@ class KnowledgeBase:
             "as_of": end.isoformat(),
             "window_start": "" if start == date.min else start.isoformat(),
             "days": days,
+            "query_mode": "latest_publication_date" if latest else "date_range",
+            "latest_publication_date": latest_publication_date,
+            "latest_knowledge_base_update_date": latest_knowledge_base_update_date,
             "knowledge_base_update_count": len(updates),
             "publication_count": len(publications),
             "knowledge_base_updates": [summary(doc) for doc in updates[:limit]],

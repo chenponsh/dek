@@ -85,7 +85,10 @@ def last_updated(note: str) -> str:
 # The separator row may be padded or aligned by an editor (e.g. Obsidian), so
 # match its shape rather than the literal "| --- | --- | --- |".
 CONTENT_TABLE_HEADER = re.compile(
-    r"^\| 问题 \| 解答 \| 发布日期 \|[ \t]*\n\|(?:[ \t]*:?-+:?[ \t]*\|){3}[ \t]*\n", re.MULTILINE)
+    r"^\|[ \t]*问题[ \t]*\|[ \t]*解答[ \t]*\|[ \t]*发布日期[ \t]*\|[ \t]*\n"
+    r"\|(?:[ \t]*:?-+:?[ \t]*\|){3}[ \t]*\n",
+    re.MULTILINE,
+)
 
 
 def note_urls(note: str) -> set[str]:

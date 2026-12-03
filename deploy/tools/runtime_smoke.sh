@@ -57,6 +57,28 @@ runuser -u dek-qa -- test -r /var/lib/dek-activate/control/active.json \
 runuser -u dek-builder -- test -x /var/lib/dek-qa/venv/bin/python \
   || fail "builder cannot traverse to the QA virtual environment"
 
+# The website and QA bot must resolve the same signed active generation and
+# the knowledge index must still match the digest recorded by the activator.
+/usr/bin/python3 - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+active_path = Path("/var/lib/dek-activate/control/active.json")
+active = json.loads(active_path.read_text(encoding="utf-8"))
+release = Path("/var/lib/dek-activate/releases") / active["generation"]
+if json.loads((release / "release.json").read_text(encoding="utf-8")) != active:
+    raise SystemExit("RUNTIME CHECK FAILED: active and release metadata differ")
+raw = (release / "dek-kb.json").read_bytes()
+if hashlib.sha256(raw).hexdigest() != active["artifacts"]["dek-kb.json"]:
+    raise SystemExit("RUNTIME CHECK FAILED: active knowledge index digest differs")
+index = json.loads(raw)
+documents = index.get("documents", [])
+if index.get("metadata", {}).get("document_count") != len(documents):
+    raise SystemExit("RUNTIME CHECK FAILED: knowledge index document count differs")
+print(f"RUNTIME INDEX OK: sequence={active['sequence']} documents={len(documents)}")
+PY
+
 /usr/bin/git bundle verify "$bundle" >/dev/null 2>&1 || fail "review repository bundle is invalid"
 digest=$(sha256sum "$bundle" | cut -d' ' -f1)
 clone=/var/lib/dek-review/clones/$digest
@@ -64,6 +86,40 @@ test -d "$clone/.git" || fail "review snapshot clone has no Git metadata"
 /usr/bin/git -c safe.directory="$clone" -C "$clone" -c core.hooksPath=/dev/null -c credential.helper= \
   -c credential.interactive=never -c core.fsmonitor=false -c protocol.allow=never \
   rev-parse --verify 'HEAD^{commit}' >/dev/null 2>&1 || fail "review snapshot clone cannot resolve HEAD"
+
+# Backlog is an operational signal, not a service-readiness failure: business
+# reviewers may intentionally leave drafts pending. Surface it together with
+# source-specific ingestion alerts.
+/usr/bin/python3 - "$clone" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+from ingestion.automation.audit import audit_history
+
+reports = sorted((root / "ingestion/logs").glob("source_ingest_*_report.json"))
+if not reports:
+    print("PIPELINE HEALTH: no structured ingestion report found")
+else:
+    report = json.loads(reports[-1].read_text(encoding="utf-8"))
+    health = audit_history(root)
+    statuses = health.get("rough_statuses") or {}
+    pending = statuses.get("pending_review", 0)
+    stale = len(health.get("stale_pending_over_7_days") or [])
+    source_alerts = [
+        alert for alert in report.get("alerts", [])
+        if alert.startswith("source failure:")
+    ]
+    print(
+        f"PIPELINE HEALTH: report={reports[-1].name} "
+        f"pending_review={pending} stale_over_7_days={stale} "
+        f"source_failures={len(source_alerts)}"
+    )
+    for alert in source_alerts:
+        print(f"PIPELINE WARNING: {alert}")
+PY
 
 /usr/bin/python3 -I /opt/dek-publisher/app/deploy/readiness.py \
   --config /etc/dek-readiness.json \

@@ -55,7 +55,8 @@ TOOLS = [
         "description": (
             "List recent reviewed information: recent_publications is based on source "
             "publication dates, while knowledge_base_updates is based on formal wiki Git "
-            "last-commit timestamps. Give either days (the last N days) or since and/or until "
+            "last-commit timestamps. Use latest=true for the most recent publication date that "
+            "actually has reviewed content. Otherwise give days (the last N days) or since and/or until "
             "(YYYY-MM-DD, inclusive) for an exact date range; the counts are exact, only the "
             "listed items are capped by limit."
         ),
@@ -65,6 +66,7 @@ TOOLS = [
                 "days": {"type": "integer", "minimum": 1, "maximum": 365},
                 "since": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
                 "until": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+                "latest": {"type": "boolean"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             },
             "additionalProperties": False,
@@ -266,8 +268,11 @@ def _validated_tool_call(params: object) -> tuple[str, dict[str, Any]]:
         if not isinstance(document_id, str) or re.fullmatch(r"[0-9a-f]{24}", document_id) is None:
             raise ValueError("invalid document id")
     elif name == "dek_kb_recent":
-        if not set(arguments).issubset({"days", "limit", "since", "until"}):
+        if not set(arguments).issubset({"days", "limit", "since", "until", "latest"}):
             raise ValueError("invalid recent arguments")
+        latest = arguments.get("latest", False)
+        if not isinstance(latest, bool):
+            raise ValueError("invalid latest flag")
         bounds = []
         for field in ("since", "until"):
             if field not in arguments:
@@ -281,6 +286,8 @@ def _validated_tool_call(params: object) -> tuple[str, dict[str, Any]]:
                 raise ValueError("invalid recent date") from None
         if bounds and "days" in arguments:
             raise ValueError("days cannot be combined with since or until")
+        if latest and any(field in arguments for field in ("days", "since", "until")):
+            raise ValueError("latest cannot be combined with a date window")
         if len(bounds) == 2 and bounds[0] > bounds[1]:
             raise ValueError("since is after until")
         days = arguments.get("days", 7)
@@ -351,9 +358,11 @@ def _reply(request: object, kb: KnowledgeBase, shared: SharedDocumentClient | No
         elif name == "dek_kb_get":
             value = kb.dek_kb_get(arguments.get("document_id", ""))
         elif name == "dek_kb_recent":
-            window = {key: arguments[key] for key in ("since", "until") if key in arguments}
+            window = {key: arguments[key] for key in ("since", "until", "latest") if key in arguments}
+            if not arguments.get("latest"):
+                window["days"] = arguments.get("days", 7)
             value = kb.dek_kb_recent(
-                days=arguments.get("days", 7), limit=arguments.get("limit", 20), **window
+                limit=arguments.get("limit", 20), **window
             )
         result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": False}
     else:

@@ -187,6 +187,9 @@ class StageARunbookTests(unittest.TestCase):
         ):
             self.assertIn(f"runuser -u {account} -- test", smoke)
             self.assertIn(path, smoke)
+        self.assertIn("RUNTIME INDEX OK:", smoke)
+        self.assertIn("PIPELINE HEALTH:", smoke)
+        self.assertIn("source_failures=", smoke)
 
     def test_review_service_restarts_before_nginx_publishes_the_new_route(self):
         restart_command = "systemctl restart dek-review.service"

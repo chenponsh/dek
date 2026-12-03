@@ -203,19 +203,31 @@ class DekQaTests(unittest.TestCase):
         only_since = self.kb.dek_kb_recent(since="2026-03-01", as_of="2026-09-21")
         self.assertEqual(only_since["publication_count"], 2)
 
+    def test_latest_recent_finds_the_last_publication_date_with_content(self):
+        self._add_entry("0101-0006.md", "date: 2026-03-30\nquestion: 三月的问题在范围内吗？")
+        newest = self._add_entry("0101-0007.md", "date: 2026-10-10\nquestion: 最近一次发布了什么？")
+        result = self.kb.dek_kb_recent(latest=True)
+        self.assertEqual(result["query_mode"], "latest_publication_date")
+        self.assertEqual(result["latest_publication_date"], "2026-10-10")
+        self.assertEqual(result["window_start"], "2026-10-10")
+        self.assertEqual(result["as_of"], "2026-10-10")
+        self.assertEqual(result["publication_count"], 1)
+        self.assertEqual(result["recent_publications"][0]["id"], newest["id"])
+
     def test_mcp_recent_validates_since_and_until(self):
         good = {"name": "dek_kb_recent", "arguments": {"since": "2026-03-01", "until": "2026-09-21"}}
         self.assertEqual(_validated_tool_call(good)[0], "dek_kb_recent")
         for arguments in (
             {"since": "2026-3-1"}, {"since": "2026-02-30"}, {"until": 20260921}, {"since": "2026-09-21", "until": "2026-03-01"},
             {"days": 30, "since": "2026-03-01"}, {"since": "2026-03-01", "extra": 1},
+            {"latest": True, "days": 7}, {"latest": True, "since": "2026-03-01"}, {"latest": "yes"},
         ):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 _validated_tool_call({"name": "dek_kb_recent", "arguments": arguments})
 
     def test_the_rules_tell_the_bot_to_pass_dates_use_the_exact_count_and_shorten_lists(self):
         soul = (Path(__file__).resolve().parents[1] / "config" / "SOUL.md").read_text(encoding="utf-8")
-        for phrase in ("`since`/`until`", "`publication_count`", "`short_title`", "`source_line`", "`publications_text`", "仅统计已审核发布的内容", "序号. 编号 · 分类 · 标题"):
+        for phrase in ("`since`/`until`", "`latest: true`", "`latest_publication_date`", "`publication_count`", "`short_title`", "`source_line`", "`publications_text`", "仅统计已审核发布的内容", "序号. 编号 · 分类 · 标题"):
             self.assertIn(phrase, soul)
 
     def test_the_bot_rules_ask_for_one_source_line_per_question_not_a_summary_block(self):
@@ -577,7 +589,7 @@ class DekQaTests(unittest.TestCase):
         response = _reply({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, self.kb)
         self.assertEqual(len(response["result"]["tools"]), 4)
         recent = next(tool for tool in TOOLS if tool["name"] == "dek_kb_recent")
-        self.assertEqual(set(recent["inputSchema"]["properties"]), {"days", "limit", "since", "until"})
+        self.assertEqual(set(recent["inputSchema"]["properties"]), {"days", "limit", "since", "until", "latest"})
         self.assertFalse(recent["inputSchema"]["additionalProperties"])
 
     def test_mcp_client_sdk_is_installed_for_runtime_discovery(self):
@@ -729,6 +741,18 @@ class DekQaTests(unittest.TestCase):
         self.assertEqual(kb.calls, [{"days": 7, "limit": 20}])
         result = json.loads(response["result"]["content"][0]["text"])
         self.assertEqual(result["publication_count"], 0)
+
+        response = _reply(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": "dek_kb_recent", "arguments": {"latest": True}},
+            },
+            kb,
+        )
+        self.assertFalse(response["result"]["isError"])
+        self.assertEqual(kb.calls[-1], {"latest": True, "limit": 20})
 
     def test_mcp_recent_validates_parameters(self):
         invalid_arguments = [

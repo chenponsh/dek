@@ -295,6 +295,16 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(lines[separator + 1], "| 新问题 | 新解答 | 2026-02-03 |")
         self.assertEqual(len(parse_table(rendered)), 2)
 
+    def test_insert_rows_accepts_an_obsidian_padded_header_row(self):
+        note = NOTE.replace(
+            "| 问题 | 解答 | 发布日期 |\n| --- | --- | --- |",
+            "| 问题                         | 解答                                  | 发布日期   |\n"
+            "| -------------------------- | ------------------------------------ | ---------- |",
+        )
+        rendered = insert_rows(note, [Row("新问题", "新解答", "2026-02-03")])
+        self.assertIn("| 新问题 | 新解答 | 2026-02-03 |", rendered)
+        self.assertEqual(len(parse_table(rendered)), 2)
+
     def test_insert_rows_still_stops_on_two_content_tables(self):
         with self.assertRaises(SafetyStop):
             insert_rows(NOTE + "\n" + NOTE.split("## 内容", 1)[1], [Row("q", "a", "2026-01-01")])
