@@ -243,6 +243,7 @@ class BundleBoundarySliceTests(unittest.TestCase):
             root=Path(temporary); repo=root/"repo"; repo.mkdir()
             subprocess.run(["git","init","-q"],cwd=repo,check=True)
             (repo/"wiki").mkdir(); (repo/"wiki/a.md").write_text("---\nquestion: q\n---\n\na\n")
+            (repo/"wiki/image.png").write_bytes(b"not index metadata")
             subprocess.run(["git","add","."],cwd=repo,check=True)
             subprocess.run(["git","-c","user.name=t","-c","user.email=t@invalid","commit","-qm","one"],cwd=repo,check=True)
             commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=repo,text=True).strip()
@@ -268,6 +269,7 @@ class BundleBoundarySliceTests(unittest.TestCase):
             self.assertTrue(all(path.name=="snapshot" for _,path in observed))
             self.assertFalse(any(path==repo for _,path in observed))
             self.assertIn("wiki/a.md", observed_updates)
+            self.assertNotIn("wiki/image.png", observed_updates)
             self.assertTrue((output/"approval.sig").is_file())
 
     def test_reviewer_refreshes_its_own_clone_from_atomic_bundle(self):

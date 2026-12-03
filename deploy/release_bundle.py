@@ -808,7 +808,7 @@ class BundleBuilder:
             for line in history.splitlines():
                 if line.startswith("@@"):
                     current=line[2:].strip()
-                elif line and current and line not in git_updates:
+                elif line.startswith("wiki/") and line.endswith(".md") and current and line not in git_updates:
                     git_updates[line]=current
             (snapshot/".dek-git-updates.json").write_text(
                 json.dumps(git_updates,sort_keys=True,separators=(",",":"))+"\n",

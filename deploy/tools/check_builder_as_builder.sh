@@ -21,7 +21,7 @@ updates = {}
 for line in history.splitlines():
     if line.startswith("@@"):
         current = line[2:].strip()
-    elif line and current and line not in updates:
+    elif line.startswith("wiki/") and line.endswith(".md") and current and line not in updates:
         updates[line] = current
 with open(sys.argv[1], "w", encoding="utf-8") as target:
     json.dump(updates, target, sort_keys=True, separators=(",", ":"))
