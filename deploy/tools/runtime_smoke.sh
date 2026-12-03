@@ -9,12 +9,14 @@ fail() {
 }
 
 for unit in nginx.service dek-web.service dek-review.service dek-qa.service \
-            dek-source-ingest.timer dek-review-publish-manual.path dek-source-ingest-manual.path; do
+            dek-source-ingest.timer dek-operational-backup.timer \
+            dek-review-publish-manual.path dek-source-ingest-manual.path; do
   test "$(systemctl is-active "$unit")" = active || fail "$unit is not active"
 done
 
 for unit in dek-web.service dek-review.service dek-qa.service \
-            dek-source-ingest.timer dek-review-publish-manual.path dek-source-ingest-manual.path; do
+            dek-source-ingest.timer dek-operational-backup.timer \
+            dek-review-publish-manual.path dek-source-ingest-manual.path; do
   test "$(systemctl is-enabled "$unit")" = enabled || fail "$unit is not enabled"
 done
 
@@ -145,5 +147,16 @@ PY
 /usr/bin/python3 -I /opt/dek-source-ingest/app/deploy/readiness.py \
   --config /etc/dek-readiness.json \
   || fail "live DNS, TLS, OAuth callback, or readiness check failed"
+
+latest_backup=$(find /var/backups/dek-operational -mindepth 1 -maxdepth 1 -type d \
+  -name 'dek-state-*' -printf '%f\n' | sort | tail -1)
+test -n "$latest_backup" || fail "no critical-state backup exists"
+backup_path=/var/backups/dek-operational/$latest_backup
+/usr/bin/python3 -I /opt/dek-review/app/deploy/tools/backup_critical_state.py \
+  --verify "$backup_path" >/dev/null || fail "latest critical-state backup failed integrity verification"
+now=$(date +%s)
+backup_time=$(stat -c %Y "$backup_path")
+test $((now - backup_time)) -le 129600 || fail "latest critical-state backup is older than 36 hours"
+echo "BACKUP OK: $latest_backup integrity verified"
 
 echo "RUNTIME CHECK OK: services, public endpoints, review Git snapshot, and readiness gates"
