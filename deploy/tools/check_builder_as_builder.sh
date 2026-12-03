@@ -6,7 +6,28 @@
 set -eu
 cd "$(dirname "$0")/../.."
 snap=$(mktemp -d /tmp/snapB.XXXXXX); out=$(mktemp -d /tmp/outB.XXXXXX)
-git archive HEAD | tar -x -C "$snap"; chmod -R a+rX "$snap"; chmod 777 "$out"
+git archive HEAD | tar -x -C "$snap"
+# The real BundleBuilder derives this file from its verified private clone
+# before running the fixed commands. Reproduce that production precondition;
+# a plain git archive intentionally contains no .git directory.
+python3 - "$snap/.dek-git-updates.json" <<'PY'
+import json, subprocess, sys
+history = subprocess.check_output(
+    ["git", "-c", "core.quotePath=false", "log", "--format=@@%cI", "--name-only", "HEAD", "--", "wiki"],
+    text=True,
+)
+current = ""
+updates = {}
+for line in history.splitlines():
+    if line.startswith("@@"):
+        current = line[2:].strip()
+    elif line and current and line not in updates:
+        updates[line] = current
+with open(sys.argv[1], "w", encoding="utf-8") as target:
+    json.dump(updates, target, sort_keys=True, separators=(",", ":"))
+    target.write("\n")
+PY
+chmod -R a+rX "$snap"; chmod 777 "$out"
 cat > "$snap/.run_steps.py" <<'PY'
 import sys, time
 from pathlib import Path
