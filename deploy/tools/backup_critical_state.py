@@ -22,6 +22,7 @@ from pathlib import Path
 
 
 BACKUP_NAME = re.compile(r"^dek-state-\d{8}T\d{6}Z$")
+ARCHIVE_NAME = re.compile(r"^(?:decisions|reviewer-labels)\.jsonl\.archive-[A-Za-z0-9_.+-]{1,80}$")
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,23 @@ PRODUCTION_FILES = (
     FileSpec("web/shared-documents.json", Path("/var/lib/dek-web/user-documents/shared.json")),
     FileSpec("activate/active.json", Path("/var/lib/dek-activate/control/active.json")),
 )
+
+
+def archived_review_files(
+    decisions: Path = Path("/var/lib/dek-review/decisions"),
+    state: Path = Path("/var/lib/dek-review/state"),
+) -> tuple[FileSpec, ...]:
+    """Return immutable review-history archives without following links."""
+    result = []
+    for directory, prefix in ((decisions, "review/decision-archives"), (state, "review/label-archives")):
+        if not directory.is_dir() or directory.is_symlink():
+            raise RuntimeError(f"unsafe review archive directory: {directory}")
+        for source in sorted(directory.iterdir()):
+            if not ARCHIVE_NAME.fullmatch(source.name):
+                continue
+            _regular(source)
+            result.append(FileSpec(f"{prefix}/{source.name}", source))
+    return tuple(result)
 
 
 def _regular(path: Path) -> os.stat_result:
@@ -117,7 +135,7 @@ def create_backup(destination: Path, specs=PRODUCTION_FILES, *, keep: int = 14, 
         metadata = {
             "created_at": (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
             "secrets_included": False,
-            "schema_version": 1,
+            "schema_version": 2,
         }
         (staging / "metadata.json").write_text(json.dumps(metadata, sort_keys=True) + "\n", encoding="utf-8")
         os.chmod(staging / "metadata.json", 0o600)
@@ -154,7 +172,7 @@ def main() -> int:
         verify(args.verify)
         print(f"verified {args.verify}")
     else:
-        print(create_backup(args.destination, keep=args.keep))
+        print(create_backup(args.destination, specs=PRODUCTION_FILES + archived_review_files(), keep=args.keep))
     return 0
 
 

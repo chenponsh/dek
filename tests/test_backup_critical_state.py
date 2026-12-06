@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from deploy.tools.backup_critical_state import FileSpec, create_backup, verify
+from deploy.tools.backup_critical_state import FileSpec, archived_review_files, create_backup, verify
 
 
 class CriticalStateBackupTests(unittest.TestCase):
@@ -36,6 +36,34 @@ class CriticalStateBackupTests(unittest.TestCase):
             copied.close()
             metadata = json.loads((snapshot / "metadata.json").read_text())
             self.assertFalse(metadata["secrets_included"])
+            self.assertEqual(metadata["schema_version"], 2)
+
+    def test_review_archives_are_discovered_and_preserved(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            decisions = root / "decisions"; state = root / "state"
+            decisions.mkdir(); state.mkdir()
+            decision_archive = decisions / "decisions.jsonl.archive-20261206T010203Z"
+            label_archive = state / "reviewer-labels.jsonl.archive-before-reset"
+            decision_archive.write_text('{"decision":"old"}\n', encoding="utf-8")
+            label_archive.write_text('{"reviewer":"old"}\n', encoding="utf-8")
+            (decisions / "ignored.txt").write_text("ignored", encoding="utf-8")
+
+            specs = archived_review_files(decisions, state)
+            self.assertEqual(len(specs), 2)
+            snapshot = create_backup(
+                root / "backups", specs,
+                now=datetime(2026, 12, 6, 2, 30, tzinfo=timezone.utc),
+            )
+            verify(snapshot)
+            self.assertEqual(
+                (snapshot / "review/decision-archives" / decision_archive.name).read_bytes(),
+                decision_archive.read_bytes(),
+            )
+            self.assertEqual(
+                (snapshot / "review/label-archives" / label_archive.name).read_bytes(),
+                label_archive.read_bytes(),
+            )
 
     def test_verify_detects_tampering(self):
         with tempfile.TemporaryDirectory() as temporary:
