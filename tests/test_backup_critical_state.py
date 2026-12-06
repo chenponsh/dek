@@ -1,11 +1,13 @@
 import json
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from deploy.tools.backup_critical_state import FileSpec, archived_review_files, create_backup, verify
+from deploy.tools.backup_critical_state import FileSpec, archived_review_files, create_backup, verify, verify_restore
+from web.review_records import decision_mac
 
 
 class CriticalStateBackupTests(unittest.TestCase):
@@ -78,6 +80,54 @@ class CriticalStateBackupTests(unittest.TestCase):
             (snapshot / "state.json").write_text("two", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
                 verify(snapshot)
+
+    def test_restore_check_opens_every_state_format_and_validates_decision_mac(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key = root / "decision-key"
+            key.write_bytes(b"k" * 32)
+            queue = root / "decisions.jsonl"
+            record = {"record_type": "decision", "decision_id": "one"}
+            record["decision_mac"] = decision_mac(record, key.read_bytes())
+            queue.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            labels = root / "labels.jsonl"
+            labels.write_text('{"decision_id":"one","reviewer":"同事"}\n', encoding="utf-8")
+            summary = root / "summary.json"; summary.write_text("{}\n", encoding="utf-8")
+            shared = root / "shared.json"; shared.write_text("{}\n", encoding="utf-8")
+            active = root / "active.json"; active.write_text("{}\n", encoding="utf-8")
+            database = root / "history.sqlite3"
+            connection = sqlite3.connect(database)
+            connection.execute("create table messages(value text)")
+            connection.commit(); connection.close()
+            repository = root / "repository"; repository.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repository, check=True)
+            (repository / "README.md").write_text("restorable\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=repository, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@invalid", "commit", "-qm", "seed"],
+                cwd=repository, check=True,
+            )
+            bundle = root / "repository.bundle"
+            subprocess.run(["git", "bundle", "create", str(bundle), "main"], cwd=repository, check=True)
+            snapshot = create_backup(
+                root / "backups",
+                (
+                    FileSpec("review/decisions.jsonl", queue),
+                    FileSpec("review/reviewer-labels.jsonl", labels),
+                    FileSpec("review/repository.bundle", bundle),
+                    FileSpec("review/source-ingest-summary.json", summary),
+                    FileSpec("web/chat-history.sqlite3", database, sqlite=True),
+                    FileSpec("web/shared-documents.json", shared),
+                    FileSpec("activate/active.json", active),
+                ),
+                now=datetime(2026, 12, 6, 3, 30, tzinfo=timezone.utc),
+            )
+            result = verify_restore(snapshot, key)
+            self.assertEqual((result["decisions"], result["labels"]), (1, 1))
+            self.assertRegex(result["commit"], r"^[0-9a-f]{40}$")
+            wrong_key = root / "wrong-key"; wrong_key.write_bytes(b"x" * 32)
+            with self.assertRaisesRegex(RuntimeError, "signature check failed"):
+                verify_restore(snapshot, wrong_key)
 
 
 if __name__ == "__main__":

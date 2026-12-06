@@ -16,6 +16,9 @@ import re
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,6 +121,116 @@ def verify(snapshot: Path) -> None:
             raise RuntimeError(f"backup digest mismatch: {name}")
 
 
+def _json_file(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"backup JSON is unreadable: {path.name}") from exc
+
+
+def _json_lines(path: Path) -> int:
+    count = 0
+    try:
+        for line in path.read_bytes().splitlines():
+            if not line.strip():
+                continue
+            value = json.loads(line.decode("utf-8"))
+            if not isinstance(value, dict):
+                raise ValueError("record is not an object")
+            count += 1
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise RuntimeError(f"backup JSONL is unreadable: {path.name}") from exc
+    return count
+
+
+def _review_records_module():
+    install_root = Path(__file__).resolve(strict=True).parents[2]
+    if str(install_root) not in sys.path:
+        sys.path.insert(0, str(install_root))
+    from web import review_records
+    module_path = Path(review_records.__file__).resolve(strict=True)
+    if not module_path.is_relative_to(install_root):
+        raise RuntimeError("review record validator escaped installed root")
+    return review_records
+
+
+def verify_restore(snapshot: Path, decision_key: Path) -> dict[str, int | str]:
+    """Prove that a snapshot is structurally usable without mutating it."""
+    snapshot = snapshot.resolve(strict=True)
+    verify(snapshot)
+    for name in (
+        "metadata.json",
+        "activate/active.json",
+        "review/source-ingest-summary.json",
+        "web/shared-documents.json",
+    ):
+        _json_file(snapshot / name)
+    labels = _json_lines(snapshot / "review/reviewer-labels.jsonl")
+    for archive in sorted((snapshot / "review/decision-archives").glob("*.jsonl.archive-*")):
+        _json_lines(archive)
+
+    database = sqlite3.connect(f"file:{snapshot / 'web/chat-history.sqlite3'}?mode=ro", uri=True)
+    try:
+        sqlite_result = database.execute("PRAGMA integrity_check").fetchone()
+    finally:
+        database.close()
+    if sqlite_result != ("ok",):
+        raise RuntimeError("backup SQLite integrity check failed")
+
+    _regular(decision_key)
+    key = decision_key.read_bytes().strip()
+    if not key:
+        raise RuntimeError("review decision key is empty")
+    queue = snapshot / "review/decisions.jsonl"
+    decision_lines = _json_lines(queue)
+    records = list(_review_records_module().iter_valid_decisions(queue, key))
+    if len(records) != decision_lines:
+        raise RuntimeError("backup decision signature check failed")
+
+    bundle = snapshot / "review/repository.bundle"
+    git_environment = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/var/empty",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": "/bin/false",
+        "SSH_ASKPASS": "/bin/false",
+    }
+    with tempfile.TemporaryDirectory(prefix="dek-restore-check-") as temporary:
+        clone = Path(temporary) / "repository"
+        subprocess.run(
+            [
+                "/usr/bin/git", "-c", "core.hooksPath=/dev/null",
+                "-c", "credential.helper=", "-c", "protocol.allow=never",
+                "-c", "protocol.file.allow=always", "clone", "--quiet",
+                "--branch", "main", "--no-local", "--no-hardlinks", "--",
+                str(bundle), str(clone),
+            ],
+            check=True, env=git_environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["/usr/bin/git", "-C", str(clone), "bundle", "verify", str(bundle)],
+            check=True, env=git_environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["/usr/bin/git", "-C", str(clone), "fsck", "--full", "--no-dangling"],
+            check=True, env=git_environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        commit = subprocess.check_output(
+            ["/usr/bin/git", "-C", str(clone), "rev-parse", "HEAD^{commit}"],
+            env=git_environment, text=True,
+        ).strip()
+    return {"decisions": decision_lines, "labels": labels, "commit": commit}
+
+
 def create_backup(destination: Path, specs=PRODUCTION_FILES, *, keep: int = 14, now: datetime | None = None) -> Path:
     if keep < 2:
         raise ValueError("backup retention must be at least two")
@@ -165,10 +278,22 @@ def main() -> int:
     parser.add_argument("--destination", type=Path, default=Path("/var/backups/dek-operational"))
     parser.add_argument("--keep", type=int, default=14)
     parser.add_argument("--verify", type=Path)
+    parser.add_argument("--restore-check", type=Path)
+    parser.add_argument("--decision-key", type=Path)
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("critical-state backup must run as root")
-    if args.verify:
+    if args.verify and args.restore_check:
+        raise SystemExit("choose either --verify or --restore-check")
+    if args.restore_check:
+        if args.decision_key is None:
+            raise SystemExit("--restore-check requires --decision-key")
+        result = verify_restore(args.restore_check, args.decision_key)
+        print(
+            f"restore verified {args.restore_check} decisions={result['decisions']} "
+            f"labels={result['labels']} commit={result['commit']}"
+        )
+    elif args.verify:
         verify(args.verify)
         print(f"verified {args.verify}")
     else:
