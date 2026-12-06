@@ -41,6 +41,7 @@ from .review_records import (
     verify_decision_mac,
 )
 from .review_snapshot import IsolatedReviewClone
+from .review_nonce import FileFormNonceStore
 
 
 VERSION_PATTERN = re.compile(r"^sha256:[A-Za-z0-9._:-]{1,200}$")
@@ -651,7 +652,7 @@ class ReviewService:
         *,
         audit_key: bytes,
         queue_key: bytes,
-        nonces: MemoryFormNonceStore,
+        nonces: MemoryFormNonceStore | FileFormNonceStore,
         clock: Callable[[], float],
         labels: ReviewerLabelStore | None = None,
         path_prefix: str = "",
@@ -1605,8 +1606,9 @@ class ReviewService:
                 "snapshot_commit":commit,"snapshot_tree":tree,"snapshot_bundle_sha256":bundle_digest}
         record["decision_mac"]=decision_mac(record,self.queue_key)
         with queue_lock(self.queue_path):
+            if self.nonces.consume(nonce, session_id, source) != snapshot_root:
+                raise ReviewError("invalid form nonce", "403 Forbidden")
             append_record(self.queue_path,record,already_locked=True)
-            self.nonces.invalidate(nonce)
         if self.labels is not None:
             self.labels.append(decision_id,reviewer_label)
         return decision_id, item_identity(source), return_item
@@ -1685,8 +1687,9 @@ class ReviewService:
         # same rough supersedes the earlier one for display and for the publisher, which
         # must select the newest valid record per rough_path.
         with queue_lock(self.queue_path):
+            if self.nonces.consume(nonce, session_id, rough_path) != snapshot_root:
+                raise ReviewError("invalid form nonce", "403 Forbidden")
             append_record(self.queue_path, record, already_locked=True)
-            self.nonces.invalidate(nonce)
         if self.labels is not None:
             self.labels.append(decision_id, reviewer_label)
         return decision_id

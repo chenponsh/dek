@@ -13,6 +13,7 @@ import os
 from web.review import (
     _short_source,
     MemoryFormNonceStore,
+    FileFormNonceStore,
     ReviewerLabelStore,
     ReviewError,
     ReviewService,
@@ -43,6 +44,38 @@ reviewed_at:
 | --- | --- | --- |
 | Q | A | 2026-09-14 |
 """
+
+
+class FileFormNonceStoreTests(unittest.TestCase):
+    def test_nonce_survives_restart_and_remains_single_use(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "form-nonces.json"
+            first = FileFormNonceStore(path, clock=lambda: 100)
+            nonce = first.issue("session", "ingestion/rough/item.md", 200, "/snapshot")
+
+            restarted = FileFormNonceStore(path, clock=lambda: 101)
+            self.assertEqual(restarted.peek(nonce, "session", "ingestion/rough/item.md"), "/snapshot")
+            self.assertEqual(restarted.consume(nonce, "session", "ingestion/rough/item.md"), "/snapshot")
+            self.assertIsNone(FileFormNonceStore(path, clock=lambda: 102).consume(
+                nonce, "session", "ingestion/rough/item.md"
+            ))
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_expired_nonce_is_pruned_after_restart(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "form-nonces.json"
+            nonce = FileFormNonceStore(path, clock=lambda: 100).issue("session", "rough", 101)
+            restarted = FileFormNonceStore(path, clock=lambda: 101)
+            self.assertIsNone(restarted.peek(nonce, "session", "rough"))
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["items"], {})
+
+    def test_nonce_state_symlink_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "target"; target.write_text("{}", encoding="utf-8")
+            path = root / "form-nonces.json"; path.symlink_to(target)
+            with self.assertRaisesRegex(ReviewError, "nonce state"):
+                FileFormNonceStore(path, clock=lambda: 100).issue("session", "rough", 200)
 
 CANDIDATE = """---
 no: 1
@@ -150,6 +183,25 @@ class ReviewServiceTests(unittest.TestCase):
         path = "ingestion/rough/20260917_回退审核_0102-0001.md"
         nonce = self.nonces.issue("opaque-session", path, 1_900_000_900, "/snapshot")
         self.assertEqual(self.nonces.consume(nonce, "opaque-session", path), "/snapshot")
+
+    def test_persisted_form_can_be_submitted_after_service_restart(self):
+        nonce_path = self.root / "state/form-nonces.json"
+        issued = FileFormNonceStore(nonce_path, clock=lambda: 1_900_000_000)
+        nonce = issued.issue("opaque-session", "ingestion/rough/pending.md", 1_900_000_900)
+        restarted = ReviewService(
+            self.root / "repo", self.queue,
+            audit_key=b"audit-key-0123456789abcdef",
+            queue_key=b"queue-key-0123456789abcdef",
+            nonces=FileFormNonceStore(nonce_path, clock=lambda: 1_900_000_000),
+            clock=lambda: 1_900_000_000,
+        )
+        restarted.submit_form(
+            self.form(nonce=nonce), session_id="opaque-session", user_id="enterprise-user"
+        )
+        self.assertEqual(len(self.queue.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertIsNone(FileFormNonceStore(nonce_path, clock=lambda: 1_900_000_001).peek(
+            nonce, "opaque-session", "ingestion/rough/pending.md"
+        ))
 
     def test_decision_schema_remains_worker_compatible_and_hides_identity(self):
         self.service.submit_form(self.form(), session_id="opaque-session", user_id="enterprise-user")

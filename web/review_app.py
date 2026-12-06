@@ -28,6 +28,7 @@ from .review import (
     PAGE_SIZE,
     MAX_DECISION_BYTES,
     IsolatedReviewClone,
+    FileFormNonceStore,
     MemoryFormNonceStore,
     ReviewError,
     ReviewService,
@@ -611,7 +612,7 @@ def main() -> None:
     reviewers = tuple(value.strip() for value in os.environ.get("DEK_REVIEWER_IDS", "").split(",") if value.strip())
     if not reviewers:
         raise SystemExit("DEK_REVIEWER_IDS must contain independently verified enterprise IDs")
-    nonces = MemoryFormNonceStore()
+    nonces = FileFormNonceStore(args.labels.with_name("form-nonces.json")) if args.labels else MemoryFormNonceStore()
     if args.bundle and args.clones: repository=IsolatedReviewClone(args.bundle,args.clones,bundle_archive=args.bundle_archive)
     elif args.repo_root: repository=args.repo_root
     else: raise SystemExit("--bundle/--clones are required")
