@@ -51,6 +51,7 @@ class DekReviewInstalledTreeImportsTests(unittest.TestCase):
 
             installed = roots["dek-review"] / "app"
             self.assertTrue((installed / "web" / "review_app.py").is_file())
+            self.assertTrue((installed / "web" / "review_records.py").is_file())
 
             result = subprocess.run(
                 [sys.executable, "-c", "import web.review_app"],
