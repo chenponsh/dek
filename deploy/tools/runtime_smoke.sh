@@ -96,10 +96,14 @@ print(
 )
 PY
 
-/usr/bin/git bundle verify "$bundle" >/dev/null 2>&1 || fail "review repository bundle is invalid"
 digest=$(sha256sum "$bundle" | cut -d' ' -f1)
 clone=/var/lib/dek-review/clones/$digest
 test -d "$clone/.git" || fail "review snapshot clone has no Git metadata"
+# `git bundle verify` must run inside a Git repository.  Use the immutable
+# snapshot clone that was created from this exact bundle instead of inheriting
+# the smoke check caller's arbitrary working directory.
+/usr/bin/git -c safe.directory="$clone" -C "$clone" bundle verify "$bundle" >/dev/null 2>&1 \
+  || fail "review repository bundle is invalid"
 /usr/bin/git -c safe.directory="$clone" -C "$clone" -c core.hooksPath=/dev/null -c credential.helper= \
   -c credential.interactive=never -c core.fsmonitor=false -c protocol.allow=never \
   rev-parse --verify 'HEAD^{commit}' >/dev/null 2>&1 || fail "review snapshot clone cannot resolve HEAD"

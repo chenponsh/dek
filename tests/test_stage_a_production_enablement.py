@@ -190,6 +190,11 @@ class StageARunbookTests(unittest.TestCase):
         self.assertIn("RUNTIME INDEX OK:", smoke)
         self.assertIn("PIPELINE HEALTH:", smoke)
         self.assertIn("source_failures=", smoke)
+        self.assertIn('-C "$clone" bundle verify "$bundle"', smoke)
+        self.assertLess(
+            smoke.index('clone=/var/lib/dek-review/clones/$digest'),
+            smoke.index('-C "$clone" bundle verify "$bundle"'),
+        )
 
     def test_review_service_restarts_before_nginx_publishes_the_new_route(self):
         restart_command = "systemctl restart dek-review.service"
