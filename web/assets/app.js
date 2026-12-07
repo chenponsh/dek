@@ -697,8 +697,9 @@
       const homeLink = `<a role="treeitem" class="tree-link home-link${homeActive}" href="${homeHref}"><span class="tree-file-icon">⌂</span><span class="tree-label">首页</span></a>`;
       // Reviewer-only entries (the server refuses anyone else) follow the home link.
       const sourcesLink = `<a role="treeitem" class="tree-link sources-link${current === "review:sources" ? " active" : ""}" href="/review/sources"><span class="tree-file-icon">▦</span><span class="tree-label">来源列表</span></a>`;
+      const sourceRequestsLink = `<a role="treeitem" class="tree-link source-requests-link" href="/review/source-requests"><span class="tree-file-icon">＋</span><span class="tree-label">新增来源</span></a>`;
       const resourcesLink = `<a role="treeitem" class="tree-link resources-link${current === "shared-resources" ? " active" : ""}" href="/shared-resources"><span class="tree-file-icon">▤</span><span class="tree-label">共享资源</span></a>`;
-      nav.innerHTML = homeLink + sourcesLink + `<div role="tree" aria-label="知识库目录">${tree.map(node => renderNode(node)).join("")}</div>` + resourcesLink;
+      nav.innerHTML = homeLink + sourcesLink + sourceRequestsLink + `<div role="tree" aria-label="知识库目录">${tree.map(node => renderNode(node)).join("")}</div>` + resourcesLink;
       nav.querySelectorAll("details[data-path]").forEach(folder => {
         folder.addEventListener("toggle", () => {
           const path = folder.dataset.path;

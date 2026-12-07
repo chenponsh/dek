@@ -1,0 +1,9 @@
+[Unit]
+Description=Run DEK source preview worker when an onboarding request changes
+
+[Path]
+PathModified=/var/lib/dek-source-requests/state/source-requests.jsonl
+Unit=dek-source-probe.service
+
+[Install]
+WantedBy=multi-user.target

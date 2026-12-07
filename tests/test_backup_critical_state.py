@@ -38,7 +38,7 @@ class CriticalStateBackupTests(unittest.TestCase):
             copied.close()
             metadata = json.loads((snapshot / "metadata.json").read_text())
             self.assertFalse(metadata["secrets_included"])
-            self.assertEqual(metadata["schema_version"], 2)
+            self.assertEqual(metadata["schema_version"], 3)
 
     def test_review_archives_are_discovered_and_preserved(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -92,6 +92,8 @@ class CriticalStateBackupTests(unittest.TestCase):
             queue.write_text(json.dumps(record) + "\n", encoding="utf-8")
             labels = root / "labels.jsonl"
             labels.write_text('{"decision_id":"one","reviewer":"同事"}\n', encoding="utf-8")
+            source_requests = root / "source-requests.jsonl"
+            source_requests.write_text('{"record_type":"source_request_event"}\n', encoding="utf-8")
             summary = root / "summary.json"; summary.write_text("{}\n", encoding="utf-8")
             shared = root / "shared.json"; shared.write_text("{}\n", encoding="utf-8")
             active = root / "active.json"; active.write_text("{}\n", encoding="utf-8")
@@ -116,6 +118,7 @@ class CriticalStateBackupTests(unittest.TestCase):
                     FileSpec("review/reviewer-labels.jsonl", labels),
                     FileSpec("review/repository.bundle", bundle),
                     FileSpec("review/source-ingest-summary.json", summary),
+                    FileSpec("review/source-requests.jsonl", source_requests),
                     FileSpec("web/chat-history.sqlite3", database, sqlite=True),
                     FileSpec("web/shared-documents.json", shared),
                     FileSpec("activate/active.json", active),
@@ -123,7 +126,7 @@ class CriticalStateBackupTests(unittest.TestCase):
                 now=datetime(2026, 12, 6, 3, 30, tzinfo=timezone.utc),
             )
             result = verify_restore(snapshot, key)
-            self.assertEqual((result["decisions"], result["labels"]), (1, 1))
+            self.assertEqual((result["decisions"], result["labels"], result["source_requests"]), (1, 1, 1))
             self.assertRegex(result["commit"], r"^[0-9a-f]{40}$")
             wrong_key = root / "wrong-key"; wrong_key.write_bytes(b"x" * 32)
             with self.assertRaisesRegex(RuntimeError, "signature check failed"):

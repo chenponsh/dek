@@ -1,0 +1,37 @@
+[Unit]
+Description=DEK safe public-source preview worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dek-source-probe
+Group=dek-source-probe
+SupplementaryGroups=dek-source-requests
+WorkingDirectory=/var/empty/dek-source-probe
+Environment=PYTHONPATH=/opt/dek-review/app
+LoadCredential=source-request-key:/var/lib/dek-source-requests/secrets/source-request-key
+ExecStart=/usr/bin/python3 -m web.source_worker --requests /var/lib/dek-source-requests/state/source-requests.jsonl --key-file %d/source-request-key
+TimeoutStartSec=180
+UMask=0007
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadOnlyPaths=/opt/dek-review/app
+ReadWritePaths=/var/lib/dek-source-requests/state
+InaccessiblePaths=/srv/projects/dek /root /etc/systemd/system /usr/lib/systemd /var/lib/dek-source-requests/secrets /var/lib/dek-review /var/lib/dek-web /var/lib/dek-publisher /var/lib/dek-activate /var/lib/dek-qa /var/lib/dek-git-auth /var/spool/dek-build /var/spool/dek-activate

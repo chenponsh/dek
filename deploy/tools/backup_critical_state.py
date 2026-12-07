@@ -3,7 +3,8 @@
 
 Secrets are deliberately excluded.  Git remains the authoritative backup for
 the reviewed knowledge itself; this snapshot protects local decisions, labels,
-chat history, the shared-document index and the current operational pointers.
+source-onboarding requests, chat history, the shared-document index and the
+current operational pointers.
 """
 from __future__ import annotations
 
@@ -41,6 +42,7 @@ PRODUCTION_FILES = (
     FileSpec("review/reviewer-labels.jsonl", Path("/var/lib/dek-review/state/reviewer-labels.jsonl"), Path("/var/lib/dek-review/state/reviewer-labels.jsonl.lock")),
     FileSpec("review/repository.bundle", Path("/var/lib/dek-review/input/repository.bundle")),
     FileSpec("review/source-ingest-summary.json", Path("/var/lib/dek-review/input/source-ingest-summary.json")),
+    FileSpec("review/source-requests.jsonl", Path("/var/lib/dek-source-requests/state/source-requests.jsonl"), Path("/var/lib/dek-source-requests/state/source-requests.jsonl.lock")),
     FileSpec("web/chat-history.sqlite3", Path("/var/lib/dek-web/chat-history/history.sqlite3"), sqlite=True),
     FileSpec("web/shared-documents.json", Path("/var/lib/dek-web/user-documents/shared.json")),
     FileSpec("activate/active.json", Path("/var/lib/dek-activate/control/active.json")),
@@ -158,14 +160,18 @@ def verify_restore(snapshot: Path, decision_key: Path) -> dict[str, int | str]:
     """Prove that a snapshot is structurally usable without mutating it."""
     snapshot = snapshot.resolve(strict=True)
     verify(snapshot)
+    metadata = _json_file(snapshot / "metadata.json")
+    if not isinstance(metadata, dict) or metadata.get("schema_version") not in {2, 3}:
+        raise RuntimeError("backup metadata is invalid")
     for name in (
-        "metadata.json",
         "activate/active.json",
         "review/source-ingest-summary.json",
         "web/shared-documents.json",
     ):
         _json_file(snapshot / name)
     labels = _json_lines(snapshot / "review/reviewer-labels.jsonl")
+    source_requests = (_json_lines(snapshot / "review/source-requests.jsonl")
+                       if metadata["schema_version"] >= 3 else 0)
     for archive in sorted((snapshot / "review/decision-archives").glob("*.jsonl.archive-*")):
         _json_lines(archive)
 
@@ -228,7 +234,7 @@ def verify_restore(snapshot: Path, decision_key: Path) -> dict[str, int | str]:
             ["/usr/bin/git", "-C", str(clone), "rev-parse", "HEAD^{commit}"],
             env=git_environment, text=True,
         ).strip()
-    return {"decisions": decision_lines, "labels": labels, "commit": commit}
+    return {"decisions": decision_lines, "labels": labels, "source_requests": source_requests, "commit": commit}
 
 
 def create_backup(destination: Path, specs=PRODUCTION_FILES, *, keep: int = 14, now: datetime | None = None) -> Path:
@@ -248,7 +254,7 @@ def create_backup(destination: Path, specs=PRODUCTION_FILES, *, keep: int = 14, 
         metadata = {
             "created_at": (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
             "secrets_included": False,
-            "schema_version": 2,
+            "schema_version": 3,
         }
         (staging / "metadata.json").write_text(json.dumps(metadata, sort_keys=True) + "\n", encoding="utf-8")
         os.chmod(staging / "metadata.json", 0o600)
@@ -291,7 +297,7 @@ def main() -> int:
         result = verify_restore(args.restore_check, args.decision_key)
         print(
             f"restore verified {args.restore_check} decisions={result['decisions']} "
-            f"labels={result['labels']} commit={result['commit']}"
+            f"labels={result['labels']} source_requests={result['source_requests']} commit={result['commit']}"
         )
     elif args.verify:
         verify(args.verify)
