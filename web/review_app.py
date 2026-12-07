@@ -36,6 +36,8 @@ from .review import (
     item_identity,
     sanitize_nickname,
 )
+from .source_onboarding import SourceOnboarding
+from .source_requests import SourceRequestStore
 
 
 REVIEW_ORIGIN = "https://regkb.chenponai.com"
@@ -178,7 +180,7 @@ class ReviewApp:
         self, service: ReviewService, claim_secret: bytes, reviewer_ids, *, expected_origin: str = REVIEW_ORIGIN,
         clock=time.time, ingest_trigger_path: Path | None = None, ingest_cooldown_seconds: int = INGEST_COOLDOWN_SECONDS,
         publish_trigger_path: Path | None = None, publish_cooldown_seconds: int = PUBLISH_COOLDOWN_SECONDS,
-        ingest_preflight=None,
+        ingest_preflight=None, source_onboarding: SourceOnboarding | None = None,
     ):
         if expected_origin != REVIEW_ORIGIN:
             raise ValueError("review origin must match the dedicated production origin")
@@ -192,6 +194,7 @@ class ReviewApp:
         self.ingest_preflight = ingest_preflight
         self.publish_trigger_path = publish_trigger_path
         self.publish_cooldown_seconds = publish_cooldown_seconds
+        self.source_onboarding = source_onboarding
 
     def _response(self, start, status: str, body: bytes = b"", headers=()):
         if status in USER_ERROR_BODIES and body in {
@@ -223,6 +226,8 @@ class ReviewApp:
                 return self._response(start,"503 Service Unavailable",b"Unavailable")
             try:
                 self.service.check_ready()
+                if self.source_onboarding is not None:
+                    self.source_onboarding.check_ready()
             except ReviewError:
                 auth_logger.warning("review_readiness_failed")
                 return self._response(start,"503 Service Unavailable",b"Unavailable",(("Cache-Control","no-store"),))
@@ -247,6 +252,53 @@ class ReviewApp:
         user_id = decision.user_id if is_reviewer else None
         display_name = sanitize_nickname(decision.display_name) if is_reviewer else ""
         session_id = hashlib.sha256(morsel.value.encode("utf-8")).hexdigest() if is_reviewer and morsel else ""
+
+        if path == "/source-requests":
+            if method != "GET":
+                return self._response(start, "405 Method Not Allowed", b"Method Not Allowed", (("Allow", "GET"),))
+            if self.source_onboarding is None:
+                return self._response(start, "404 Not Found", b"Not Found")
+            if not authenticated:
+                return self._begin_login(start, REVIEW_PREFIX + "/source-requests")
+            if not is_reviewer:
+                return self._response(start, "403 Forbidden", b"Forbidden")
+            notice = parse_qs(environ.get("QUERY_STRING", "")).get("notice", [""])[0]
+            try:
+                body = self.source_onboarding.render(session_id, notice=notice)
+            except ReviewError as error:
+                return self._render_failure(start, error)
+            return self._response(start, "200 OK", body, (("Content-Type", "text/html; charset=utf-8"),))
+
+        if path == "/source-request":
+            if method != "POST":
+                return self._response(start, "405 Method Not Allowed", b"Method Not Allowed", (("Allow", "POST"),))
+            if self.source_onboarding is None:
+                return self._response(start, "404 Not Found", b"Not Found")
+            if not authenticated:
+                return self._response(start, "401 Unauthorized", b"Unauthorized")
+            if not is_reviewer:
+                return self._response(start, "403 Forbidden", b"Forbidden")
+            kind = origin_kind(environ.get("HTTP_ORIGIN"), self.expected_origin)
+            if kind in {"absent", "null"}:
+                if sanitize_fetch_site(environ.get("HTTP_SEC_FETCH_SITE")) in {"cross-site", "other"}:
+                    return self._response(start, "403 Forbidden", b"Forbidden")
+            elif kind == "other":
+                return self._response(start, "403 Forbidden", b"Forbidden")
+            if not is_form_content_type(environ.get("CONTENT_TYPE")):
+                return self._response(start, "415 Unsupported Media Type", b"Unsupported Media Type")
+            try:
+                length = int(environ.get("CONTENT_LENGTH") or "0")
+                if length < 0 or length > 16 * 1024:
+                    raise ReviewError("source form too large", "413 Payload Too Large")
+                body = environ["wsgi.input"].read(length)
+                if len(body) != length:
+                    raise ReviewError("incomplete source form")
+                _, notice = self.source_onboarding.submit(body, session_id=session_id, user_id=user_id)
+            except (ReviewError, ValueError, KeyError) as error:
+                status = error.status if isinstance(error, ReviewError) else "400 Bad Request"
+                auth_logger.warning("source_request_rejected status=%s reason=%s", status, str(error) or type(error).__name__)
+                return self._response(start, status, status.encode("ascii"), (("Content-Type", "text/plain"),))
+            return self._response(start, "303 See Other", headers=(("Location", REVIEW_PREFIX + "/source-requests?notice=" + notice),))
 
         if path == "/sources":
             if method != "GET":
@@ -600,6 +652,7 @@ def main() -> None:
     parser.add_argument("--socket-group")
     parser.add_argument("--ingest-trigger", type=Path)
     parser.add_argument("--publish-trigger", type=Path)
+    parser.add_argument("--source-requests", type=Path)
     args = parser.parse_args()
     required = ("DEK_REVIEW_AUDIT_KEY", "DEK_WEB_CLAIM_SECRET")
     missing = [name for name in required if not os.environ.get(name)]
@@ -629,10 +682,20 @@ def main() -> None:
         ingest_summary_path=args.bundle.with_name("source-ingest-summary.json") if args.bundle else None,
         publish_state_path=args.publish_trigger.with_name("publish-requested-at") if args.publish_trigger else None,
     )
+    source_onboarding = None
+    if args.source_requests:
+        source_key_file = os.environ.get("DEK_SOURCE_REQUEST_KEY_FILE", "")
+        if not source_key_file:
+            raise SystemExit("DEK_SOURCE_REQUEST_KEY_FILE is required with --source-requests")
+        source_store = SourceRequestStore(args.source_requests, Path(source_key_file).read_bytes().strip(), time.time)
+        source_onboarding = SourceOnboarding(
+            source_store, nonces, os.environ["DEK_REVIEW_AUDIT_KEY"].encode(), time.time,
+        )
     serve_unix(
         args.socket, ReviewApp(service, claim_secret, reviewers,
                               ingest_trigger_path=args.ingest_trigger, publish_trigger_path=args.publish_trigger,
-                              ingest_preflight=lambda: ingest_snapshot_write_ready(args.bundle)),
+                              ingest_preflight=lambda: ingest_snapshot_write_ready(args.bundle),
+                              source_onboarding=source_onboarding),
         socket_group=args.socket_group,
     )
 

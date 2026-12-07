@@ -16,6 +16,8 @@ from urllib.parse import quote, urlencode
 from web.auth import sign_claim
 from web.review import MemoryFormNonceStore, ReviewerLabelStore, ReviewError, ReviewService, rough_binding
 from web.review_app import ReviewApp, UnixWSGIRequestHandler, UnixWSGIServer, ingest_snapshot_write_ready
+from web.source_onboarding import SourceOnboarding
+from web.source_requests import SourceRequestStore
 from web.tests.test_review import CANDIDATE, ROUGH
 
 
@@ -107,6 +109,43 @@ class ReviewAppTests(unittest.TestCase):
 
     def authenticate(self, user_id="reviewer-1", **kwargs):
         return "dek_session=" + self.claim(user_id, **kwargs)
+
+    def enable_source_onboarding(self):
+        store = SourceRequestStore(
+            self.root / "state/source-requests.jsonl",
+            b"source-request-test-key-012345", self.clock,
+        )
+        self.app.source_onboarding = SourceOnboarding(
+            store, self.nonces, b"audit-key-0123456789abcdef", self.clock,
+        )
+        return store
+
+    def test_source_onboarding_uses_existing_reviewer_identity_and_does_not_activate(self):
+        store = self.enable_source_onboarding()
+        session = self.authenticate()
+        status, _, body = self.call("/source-requests", cookie=session)
+        self.assertEqual(status, "200 OK")
+        nonce = re.search(rb'name="nonce" value="([^"]+)"[^>]*><input type="hidden" name="binding" value="source:new"', body).group(1).decode()
+        status, headers, _ = self.call(
+            "/source-request", method="POST", cookie=session, origin=REVIEW_ORIGIN,
+            form={"nonce": nonce, "binding": "source:new", "action": "create", "name": "测试来源", "url": "https://example.com/list"},
+        )
+        self.assertEqual(status, "303 See Other")
+        self.assertEqual(dict(headers)["Location"], "/review/source-requests?notice=created")
+        events = list(store.events())
+        self.assertEqual([event["event"] for event in events], ["created"])
+
+    def test_source_onboarding_rejects_non_reviewer_and_cross_site_post(self):
+        self.enable_source_onboarding()
+        self.assertEqual(self.call("/source-requests", cookie=self.authenticate("someone-else"))[0], "403 Forbidden")
+        session = self.authenticate()
+        body = self.call("/source-requests", cookie=session)[2]
+        nonce = re.search(rb'name="nonce" value="([^"]+)"[^>]*><input type="hidden" name="binding" value="source:new"', body).group(1).decode()
+        status, _, _ = self.call(
+            "/source-request", method="POST", cookie=session, origin="https://evil.example",
+            form={"nonce": nonce, "binding": "source:new", "action": "create", "name": "来源", "url": "https://example.com/list"},
+        )
+        self.assertEqual(status, "403 Forbidden")
 
     def test_unauthenticated_request_redirects_to_the_knowledge_base_login_bounce(self):
         status, headers, _ = self.call("/")
