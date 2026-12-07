@@ -22,12 +22,13 @@ from .auth import authorize_claim
 from .dingtalk_gateway import DingTalkClient, DingTalkGateway, LoginError, MemoryStateStore
 from .chat import ChatHistoryError, ChatHistoryStore, ChatRateLimiter, ChatUnavailable, HermesChatClient
 from .personal_documents import DocumentError, MAX_FILE_BYTES, store_from_environment
-from .salesforce_portal import PortalLoginError, SalesforceOIDCClient, SalesforcePortalGateway
+from .miniapp_portal import MiniAppGateway, MiniAppLoginError
 
 
 auth_logger = logging.getLogger("web.auth")
 
 SIGNED_OUT_PAGE = """<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>已退出 · DEK</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f8f9;color:#232323;font:16px/1.6 system-ui,sans-serif}.card{width:min(420px,calc(100% - 40px));padding:38px;text-align:center;background:#fff;border:1px solid rgba(35,35,35,.12);border-top:3px solid #00c5ce;border-radius:12px;box-shadow:0 16px 50px rgba(0,0,0,.08)}h1{font-size:26px;margin:0 0 8px}p{color:#6f6f6f;margin:0 0 25px}a{display:inline-block;padding:9px 20px;border-radius:7px;background:#007c84;color:#fff;text-decoration:none}</style></head><body><main class=\"card\"><h1>已安全退出</h1><p>当前知识库会话已清除。</p><a href=\"/\">重新登录</a></main></body></html>""".encode()
+MINIAPP_LOGIN_PAGE = """<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>正在登录 · DEK</title></head><body><p>正在安全登录知识库…</p><noscript>请启用 JavaScript 后重试。</noscript><script>const q=new URLSearchParams(location.hash.slice(1));const f=document.createElement('form');f.method='post';f.action='/auth/miniapp';for(const n of ['code','next']){const i=document.createElement('input');i.type='hidden';i.name=n;i.value=q.get(n)||'';f.append(i)}document.body.append(f);history.replaceState(null,'','/auth/miniapp');f.submit();</script></body></html>""".encode()
 USER_ERROR_BODIES = {
     "401 Unauthorized": "登录已失效，请重新登录。",
     "403 Forbidden": "当前账号没有访问权限。如需使用，请联系管理员。",
@@ -91,30 +92,23 @@ def generation_proof_secret(environment) -> str:
     return Path(path).read_text(encoding="utf-8").strip()
 
 
-def make_salesforce_gateway(environment, claim_secret: bytes):
-    """Build the optional portal bridge only when Salesforce is configured."""
-    client_id = environment.get("DEK_SF_CLIENT_ID", "").strip()
-    configured = any(str(environment.get(name, "")).strip() for name in (
-        "DEK_SF_AUTHORIZE_URL", "DEK_SF_TOKEN_URL", "DEK_SF_USERINFO_URL",
-        "DEK_SF_REDIRECT_URI", "DEK_SF_CLIENT_SECRET", "DEK_SF_CLIENT_SECRET_FILE",
-    ))
-    if not client_id and not configured:
+def make_miniapp_gateway(environment, claim_secret: bytes):
+    """Build the optional mini-program code exchange only when configured."""
+    exchange_url = str(environment.get("DEK_MINIAPP_EXCHANGE_URL", "")).strip()
+    secret_path = str(environment.get("DEK_MINIAPP_EXCHANGE_SECRET_FILE", "")).strip()
+    if not exchange_url and not secret_path:
         return None
-    required = ("DEK_SF_CLIENT_ID", "DEK_SF_AUTHORIZE_URL", "DEK_SF_TOKEN_URL", "DEK_SF_USERINFO_URL", "DEK_SF_REDIRECT_URI")
-    missing = [name for name in required if not str(environment.get(name, "")).strip()]
-    secret_path = str(environment.get("DEK_SF_CLIENT_SECRET_FILE", "")).strip()
-    client_secret = Path(secret_path).read_text(encoding="utf-8").strip() if secret_path else str(environment.get("DEK_SF_CLIENT_SECRET", "")).strip()
-    if not client_secret:
-        missing.append("DEK_SF_CLIENT_SECRET_FILE")
+    missing = []
+    if not exchange_url:
+        missing.append("DEK_MINIAPP_EXCHANGE_URL")
+    if not secret_path:
+        missing.append("DEK_MINIAPP_EXCHANGE_SECRET_FILE")
     if missing:
-        raise ValueError("incomplete Salesforce portal configuration: " + ",".join(missing))
-    client = SalesforceOIDCClient(
-        client_id, client_secret, environment["DEK_SF_TOKEN_URL"], environment["DEK_SF_USERINFO_URL"],
-        permission_claim=str(environment.get("DEK_SF_PERMISSION_CLAIM", "dek_permissions")),
-    )
-    return SalesforcePortalGateway(
-        client_id, environment["DEK_SF_AUTHORIZE_URL"], environment["DEK_SF_REDIRECT_URI"],
-        claim_secret, client, MemoryStateStore(), scope=str(environment.get("DEK_SF_SCOPE", "openid profile")),
+        raise ValueError("incomplete mini-program portal configuration: " + ",".join(missing))
+    exchange_secret = Path(secret_path).read_text(encoding="utf-8").strip()
+    return MiniAppGateway(
+        exchange_url, exchange_secret, claim_secret,
+        audience=str(environment.get("DEK_MINIAPP_AUDIENCE", "dek")).strip(),
     )
 
 
@@ -169,7 +163,7 @@ FRONTEND_ASSETS=frozenset({"/assets/style.css","/assets/app.js","/assets/search.
 
 
 class KnowledgeApp:
-    def __init__(self, site_root: Path, gateway: DingTalkGateway, claim_secret: bytes, clock=time.time, generation_proof_secret: str = "", boot_nonce: str = "", release_sha256: str = "", chat_client=None, chat_limiter=None, chat_history=None, document_store=None, document_uploaders=frozenset(), internal_api_key: str = "", salesforce_gateway=None):
+    def __init__(self, site_root: Path, gateway: DingTalkGateway, claim_secret: bytes, clock=time.time, generation_proof_secret: str = "", boot_nonce: str = "", release_sha256: str = "", chat_client=None, chat_limiter=None, chat_history=None, document_store=None, document_uploaders=frozenset(), internal_api_key: str = "", miniapp_gateway=None):
         self.active_site = site_root if isinstance(site_root, ActiveSite) else None
         self.root = None if self.active_site else Path(site_root).resolve(strict=True)
         self.gateway=gateway; self.secret=claim_secret; self.clock=clock
@@ -182,7 +176,7 @@ class KnowledgeApp:
         self.document_store = document_store
         self.document_uploaders = frozenset(document_uploaders)
         self.internal_api_key = internal_api_key
-        self.salesforce_gateway = salesforce_gateway
+        self.miniapp_gateway = miniapp_gateway
     def _same_origin(self,environ):
         expected = urlsplit(self.gateway.redirect_uri)
         return environ.get("HTTP_ORIGIN") == f"{expected.scheme}://{expected.netloc}"
@@ -252,38 +246,34 @@ class KnowledgeApp:
         cookie=SimpleCookie(); cookie.load(environ.get("HTTP_COOKIE", ""))
         browser_morsel=cookie.get("dek_oauth_browser")
         browser_id=browser_morsel.value if browser_morsel else ""
-        sf_morsel=cookie.get("dek_sf_browser")
-        sf_browser_id=sf_morsel.value if sf_morsel else ""
-        if path=="/auth/salesforce/start":
-            if (environ.get("REQUEST_METHOD") or "GET")!="GET":
-                return self._response(start,"405 Method Not Allowed",b"Method Not Allowed",[("Allow","GET")])
-            if self.salesforce_gateway is None:
+        if path=="/auth/miniapp":
+            if self.miniapp_gateway is None:
                 return self._response(start,"404 Not Found",b"Not found")
-            next_path=parse_qs(environ.get("QUERY_STRING","")).get("next",["/"])[0]
-            if not isinstance(next_path,str) or not next_path.startswith("/") or next_path.startswith("//"):
-                next_path="/"
-            if not sf_browser_id: sf_browser_id=secrets.token_urlsafe(32)
-            binding_cookie=f"dek_sf_browser={sf_browser_id}; Path=/auth/salesforce; Max-Age=300; HttpOnly; Secure; SameSite=Lax"
-            location=self.salesforce_gateway.login_url(next_path,browser_id=sf_browser_id,now=int(self.clock()))
-            return self._response(start,"302 Found",headers=[("Location",location),("Set-Cookie",binding_cookie),("Cache-Control","no-store")])
-        if path=="/auth/salesforce/callback":
-            if (environ.get("REQUEST_METHOD") or "GET")!="GET":
-                return self._response(start,"405 Method Not Allowed",b"Method Not Allowed",[("Allow","GET")])
-            if self.salesforce_gateway is None:
-                return self._response(start,"404 Not Found",b"Not found")
-            q=parse_qs(environ.get("QUERY_STRING", ""))
+            method=(environ.get("REQUEST_METHOD") or "GET").upper()
+            if method=="GET":
+                return self._response(start,"200 OK",MINIAPP_LOGIN_PAGE,[
+                    ("Content-Type","text/html; charset=utf-8"),("Cache-Control","no-store"),
+                    ("Referrer-Policy","no-referrer"),("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'self'"),
+                ])
+            if method!="POST":
+                return self._response(start,"405 Method Not Allowed",b"Method Not Allowed",[("Allow","GET, POST")])
+            if not self._same_origin(environ) or environ.get("CONTENT_TYPE","").split(";",1)[0].strip().lower()!="application/x-www-form-urlencoded":
+                return self._response(start,"403 Forbidden",b"Forbidden",[("Cache-Control","no-store")])
+            try: length=int(environ.get("CONTENT_LENGTH") or "0")
+            except ValueError: length=-1
+            if length<1 or length>2048:
+                return self._response(start,"403 Forbidden",b"Forbidden",[("Cache-Control","no-store")])
             try:
-                result=self.salesforce_gateway.callback(
-                    q.get("code",[""])[0],q.get("state",[""])[0],
-                    browser_id=sf_browser_id,now=int(self.clock()),
+                q=parse_qs(environ["wsgi.input"].read(length).decode("ascii","strict"),keep_blank_values=True)
+                result=self.miniapp_gateway.exchange(
+                    q.get("code",[""])[0],q.get("next",["/"])[0],now=int(self.clock()),
                 )
-            except PortalLoginError as error:
-                auth_logger.warning("salesforce_callback_failed reason=%s",str(error))
+            except (UnicodeDecodeError,MiniAppLoginError) as error:
+                auth_logger.warning("miniapp_login_failed reason=%s",str(error))
                 return self._response(start,"403 Forbidden",b"Forbidden",[("Content-Type","text/plain")])
             session_cookie=f"dek_session={result.claim}; Path=/; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
-            clear_binding_cookie="dek_sf_browser=; Path=/auth/salesforce; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
             return_location=quote(result.return_path,safe="/%:@?&=+$,;~-._")
-            return self._response(start,"302 Found",headers=[("Location",return_location),("Set-Cookie",session_cookie),("Set-Cookie",clear_binding_cookie),("Cache-Control","no-store")])
+            return self._response(start,"302 Found",headers=[("Location",return_location),("Set-Cookie",session_cookie),("Cache-Control","no-store")])
         if path=="/auth/callback":
             q=parse_qs(environ.get("QUERY_STRING", ""))
             try: result=self.gateway.callback(q.get("code",[""])[0],q.get("state",[""])[0],browser_id=browser_id)
@@ -453,9 +443,9 @@ def main():
     except DocumentError as error: raise SystemExit(str(error)) from error
     uploaders=frozenset(value.strip() for value in os.environ.get("DEK_DOCUMENT_UPLOADER_IDS","").split(",") if value.strip())
     if documents is not None and not uploaders: raise SystemExit("Qiniu documents require DEK_DOCUMENT_UPLOADER_IDS")
-    try: salesforce_gateway=make_salesforce_gateway(os.environ,secret)
+    try: miniapp_gateway=make_miniapp_gateway(os.environ,secret)
     except (OSError,ValueError) as error: raise SystemExit(str(error)) from error
-    app=KnowledgeApp(site,gateway,secret,generation_proof_secret=generation_proof_secret(os.environ),chat_client=chat,chat_history=history,document_store=documents,document_uploaders=uploaders,internal_api_key=os.environ['API_SERVER_KEY'],salesforce_gateway=salesforce_gateway)
+    app=KnowledgeApp(site,gateway,secret,generation_proof_secret=generation_proof_secret(os.environ),chat_client=chat,chat_history=history,document_store=documents,document_uploaders=uploaders,internal_api_key=os.environ['API_SERVER_KEY'],miniapp_gateway=miniapp_gateway)
     with make_server(a.host,a.port,app,server_class=ThreadingWSGIServer) as server: server.serve_forever()
 
 if __name__=='__main__': main()

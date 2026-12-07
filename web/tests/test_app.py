@@ -7,11 +7,11 @@ import unittest
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode
 
-from web.app import KnowledgeApp, make_dingtalk_client, make_salesforce_gateway
+from web.app import KnowledgeApp, make_dingtalk_client, make_miniapp_gateway
 from web.auth import sign_claim
 from web.chat import ChatHistoryStore
 from web.dingtalk_gateway import LoginError, LoginResult
-from web.salesforce_portal import PortalLoginError, PortalLoginResult
+from web.miniapp_portal import MiniAppLoginError, MiniAppLoginResult
 
 
 class FakeChat:
@@ -51,14 +51,12 @@ class UnicodeReturnGateway(FakeGateway):
         return LoginResult("u1", "同事", "/wiki/中文页面.html", "signed", 2000000000)
 
 
-class FakeSalesforceGateway:
-    def __init__(self): self.browser_id = None
-    def login_url(self, return_path, *, browser_id, now=None):
-        self.browser_id = browser_id
-        return "https://sf.example/authorize?next=" + quote(return_path)
-    def callback(self, code, state, *, browser_id, now=None):
-        if browser_id != self.browser_id: raise PortalLoginError("salesforce_state_invalid")
-        return PortalLoginResult("sf:1", "门户用户", frozenset({"KB_READ"}), "/wiki/a.html", "portal-signed")
+class FakeMiniAppGateway:
+    def __init__(self): self.calls = []
+    def exchange(self, code, return_path, *, now=None):
+        self.calls.append((code, return_path, now))
+        if code == "bad": raise MiniAppLoginError("code_invalid")
+        return MiniAppLoginResult("mp:1", "门户用户", frozenset({"KB_READ"}), return_path, "portal-signed")
 
 
 class AppTests(unittest.TestCase):
@@ -70,10 +68,10 @@ class AppTests(unittest.TestCase):
         })
         self.assertEqual(client.agent_id, "123")
 
-    def test_salesforce_gateway_is_optional_and_incomplete_configuration_fails_closed(self):
-        self.assertIsNone(make_salesforce_gateway({}, b"0" * 32))
+    def test_miniapp_gateway_is_optional_and_incomplete_configuration_fails_closed(self):
+        self.assertIsNone(make_miniapp_gateway({}, b"0" * 32))
         with self.assertRaisesRegex(ValueError, "incomplete"):
-            make_salesforce_gateway({"DEK_SF_CLIENT_ID": "client"}, b"0" * 32)
+            make_miniapp_gateway({"DEK_MINIAPP_EXCHANGE_URL": "https://mini.example/exchange"}, b"0" * 32)
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); root=Path(self.tmp.name)
@@ -137,30 +135,34 @@ class AppTests(unittest.TestCase):
         self.call("/auth/callback", urlencode({"code": "c", "state": "s"}), "dek_oauth_browser=" + browser_id)
         self.assertEqual(self.app.gateway.callback_browser_id, browser_id)
 
-    def test_salesforce_portal_start_and_callback_use_a_separate_browser_binding(self):
-        portal = FakeSalesforceGateway()
-        self.app.salesforce_gateway = portal
+    def test_miniapp_portal_exchanges_code_and_sets_session(self):
+        portal = FakeMiniAppGateway()
+        self.app.miniapp_gateway = portal
+        status, headers, body = self.call("/auth/miniapp")
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"location.hash", body)
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
         status, headers, _ = self.call(
-            "/auth/salesforce/start", urlencode({"next": "/review/source-requests"}),
-        )
-        self.assertEqual(status, "302 Found")
-        self.assertTrue(headers["Location"].startswith("https://sf.example/authorize"))
-        binding = headers["Set-Cookie"].split("dek_sf_browser=", 1)[1].split(";", 1)[0]
-        self.assertEqual(portal.browser_id, binding)
-
-        status, headers, _ = self.call(
-            "/auth/salesforce/callback", urlencode({"code": "code", "state": "state"}),
-            cookie="dek_sf_browser=" + binding,
+            "/auth/miniapp", method="POST",
+            body=urlencode({"code": "opaque-code", "next": "/wiki/a.html"}).encode(),
+            origin="https://regkb.example",
         )
         self.assertEqual(status, "302 Found")
         self.assertEqual(headers["Location"], "/wiki/a.html")
+        self.assertEqual(portal.calls, [("opaque-code", "/wiki/a.html", 1900000000)])
         cookies = [value for name, value in self.last_headers if name == "Set-Cookie"]
         self.assertTrue(any(value.startswith("dek_session=portal-signed") for value in cookies))
-        self.assertTrue(any(value.startswith("dek_sf_browser=") and "Max-Age=0" in value for value in cookies))
 
-    def test_salesforce_portal_is_not_exposed_until_configured(self):
-        self.assertEqual(self.call("/auth/salesforce/start")[0], "404 Not Found")
-        self.assertEqual(self.call("/auth/salesforce/callback")[0], "404 Not Found")
+    def test_miniapp_portal_is_not_exposed_until_configured(self):
+        self.assertEqual(self.call("/auth/miniapp")[0], "404 Not Found")
+
+    def test_miniapp_exchange_rejects_cross_origin_post(self):
+        self.app.miniapp_gateway = FakeMiniAppGateway()
+        status, _, _ = self.call(
+            "/auth/miniapp", method="POST", body=urlencode({"code": "opaque-code"}).encode(),
+            origin="https://evil.example",
+        )
+        self.assertEqual(status, "403 Forbidden")
 
     def test_unauthenticated_static_request_redirects_to_login(self):
         status,headers,_=self.call("/wiki/a.html")

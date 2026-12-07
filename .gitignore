@@ -20,3 +20,18 @@ __pycache__/
 
 # Microsoft Office temporary lock files.
 ~$*
+
+# Runtime secrets, databases, and user-uploaded material must never be committed.
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+*.pfx
+uploads/
+user-documents/
+secrets/

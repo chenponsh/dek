@@ -156,16 +156,16 @@ class ReviewAppTests(unittest.TestCase):
         self.assertEqual(self.call("/", cookie=source_session)[0], "403 Forbidden")
         self.assertEqual(self.call("/source-requests", cookie=self.authenticate("reviewer-1"))[0], "403 Forbidden")
 
-        sf_source = self.authenticate(
-            "sf:source", permissions=("KB_READ", "KB_SOURCE_MANAGE"), identity_source="salesforce",
+        miniapp_source = self.authenticate(
+            "mp:source", permissions=("KB_READ", "KB_SOURCE_MANAGE"), identity_source="miniapp",
         )
-        sf_reviewer = self.authenticate(
-            "sf:review", permissions=("KB_READ", "KB_REVIEW"), identity_source="salesforce",
+        miniapp_reviewer = self.authenticate(
+            "mp:review", permissions=("KB_READ", "KB_REVIEW"), identity_source="miniapp",
         )
-        self.assertEqual(self.call("/source-requests", cookie=sf_source)[0], "200 OK")
-        self.assertEqual(self.call("/", cookie=sf_source)[0], "403 Forbidden")
-        self.assertEqual(self.call("/", cookie=sf_reviewer)[0], "200 OK")
-        self.assertEqual(self.call("/source-requests", cookie=sf_reviewer)[0], "403 Forbidden")
+        self.assertEqual(self.call("/source-requests", cookie=miniapp_source)[0], "200 OK")
+        self.assertEqual(self.call("/", cookie=miniapp_source)[0], "403 Forbidden")
+        self.assertEqual(self.call("/", cookie=miniapp_reviewer)[0], "200 OK")
+        self.assertEqual(self.call("/source-requests", cookie=miniapp_reviewer)[0], "403 Forbidden")
 
     def test_unauthenticated_request_redirects_to_the_knowledge_base_login_bounce(self):
         status, headers, _ = self.call("/")

@@ -67,7 +67,7 @@ def authorize_claim(token: str | None, secret: bytes, *, now: int) -> AuthDecisi
                 or any(not isinstance(value, str) or value not in KNOWN_PERMISSIONS for value in permissions_value)
                 or len(set(permissions_value)) != len(permissions_value)):
             raise ValueError
-        if not isinstance(identity_source, str) or identity_source not in {"legacy", "dingtalk", "salesforce"}:
+        if not isinstance(identity_source, str) or identity_source not in {"legacy", "dingtalk", "miniapp"}:
             raise ValueError
     except (ValueError, TypeError, json.JSONDecodeError):
         return AuthDecision(False, None, "invalid")
