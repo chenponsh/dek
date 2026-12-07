@@ -180,13 +180,17 @@ class ReviewApp:
         self, service: ReviewService, claim_secret: bytes, reviewer_ids, *, expected_origin: str = REVIEW_ORIGIN,
         clock=time.time, ingest_trigger_path: Path | None = None, ingest_cooldown_seconds: int = INGEST_COOLDOWN_SECONDS,
         publish_trigger_path: Path | None = None, publish_cooldown_seconds: int = PUBLISH_COOLDOWN_SECONDS,
-        ingest_preflight=None, source_onboarding: SourceOnboarding | None = None,
+        ingest_preflight=None, source_onboarding: SourceOnboarding | None = None, source_manager_ids=None,
     ):
         if expected_origin != REVIEW_ORIGIN:
             raise ValueError("review origin must match the dedicated production origin")
         self.service = service
         self.claim_secret = claim_secret
         self.reviewers = frozenset(value for value in reviewer_ids if isinstance(value, str) and value)
+        self.source_managers = frozenset(
+            value for value in (self.reviewers if source_manager_ids is None else source_manager_ids)
+            if isinstance(value, str) and value
+        )
         self.expected_origin = expected_origin
         self.clock = clock
         self.ingest_trigger_path = ingest_trigger_path
@@ -246,12 +250,16 @@ class ReviewApp:
         morsel = cookies.get(KB_SESSION_COOKIE)
         decision = authorize_claim(morsel.value if morsel else None, self.claim_secret, now=int(self.clock()))
         authenticated = decision.allowed and isinstance(decision.user_id, str)
-        is_reviewer = authenticated and decision.user_id in self.reviewers
-        if authenticated and not is_reviewer:
-            auth_logger.warning("review_forbidden_not_a_reviewer user_id=%s", decision.user_id)
-        user_id = decision.user_id if is_reviewer else None
-        display_name = sanitize_nickname(decision.display_name) if is_reviewer else ""
-        session_id = hashlib.sha256(morsel.value.encode("utf-8")).hexdigest() if is_reviewer and morsel else ""
+        is_reviewer = authenticated and (decision.user_id in self.reviewers or decision.has("KB_REVIEW"))
+        is_source_manager = authenticated and (
+            decision.user_id in self.source_managers or decision.has("KB_SOURCE_MANAGE")
+        )
+        if authenticated and not (is_reviewer or is_source_manager):
+            auth_logger.warning("review_forbidden_no_business_permission user_id=%s", decision.user_id)
+        business_user = is_reviewer or is_source_manager
+        user_id = decision.user_id if business_user else None
+        display_name = sanitize_nickname(decision.display_name) if business_user else ""
+        session_id = hashlib.sha256(morsel.value.encode("utf-8")).hexdigest() if business_user and morsel else ""
 
         if path == "/source-requests":
             if method != "GET":
@@ -260,7 +268,7 @@ class ReviewApp:
                 return self._response(start, "404 Not Found", b"Not Found")
             if not authenticated:
                 return self._begin_login(start, REVIEW_PREFIX + "/source-requests")
-            if not is_reviewer:
+            if not is_source_manager:
                 return self._response(start, "403 Forbidden", b"Forbidden")
             notice = parse_qs(environ.get("QUERY_STRING", "")).get("notice", [""])[0]
             try:
@@ -276,7 +284,7 @@ class ReviewApp:
                 return self._response(start, "404 Not Found", b"Not Found")
             if not authenticated:
                 return self._response(start, "401 Unauthorized", b"Unauthorized")
-            if not is_reviewer:
+            if not is_source_manager:
                 return self._response(start, "403 Forbidden", b"Forbidden")
             kind = origin_kind(environ.get("HTTP_ORIGIN"), self.expected_origin)
             if kind in {"absent", "null"}:
@@ -307,7 +315,7 @@ class ReviewApp:
                 return self._response(start, "403 Forbidden", b"Forbidden")
             if not authenticated:
                 return self._begin_login(start, REVIEW_PREFIX + "/sources")
-            if not is_reviewer:
+            if not (is_reviewer or is_source_manager):
                 return self._response(start, "403 Forbidden", b"Forbidden")
             try:
                 body = self.service.render_sources(session_id)
@@ -665,6 +673,10 @@ def main() -> None:
     reviewers = tuple(value.strip() for value in os.environ.get("DEK_REVIEWER_IDS", "").split(",") if value.strip())
     if not reviewers:
         raise SystemExit("DEK_REVIEWER_IDS must contain independently verified enterprise IDs")
+    source_managers = (
+        tuple(value.strip() for value in os.environ.get("DEK_SOURCE_MANAGER_IDS", "").split(",") if value.strip())
+        if "DEK_SOURCE_MANAGER_IDS" in os.environ else reviewers
+    )
     nonces = FileFormNonceStore(args.labels.with_name("form-nonces.json")) if args.labels else MemoryFormNonceStore()
     if args.bundle and args.clones: repository=IsolatedReviewClone(args.bundle,args.clones,bundle_archive=args.bundle_archive)
     elif args.repo_root: repository=args.repo_root
@@ -695,7 +707,7 @@ def main() -> None:
         args.socket, ReviewApp(service, claim_secret, reviewers,
                               ingest_trigger_path=args.ingest_trigger, publish_trigger_path=args.publish_trigger,
                               ingest_preflight=lambda: ingest_snapshot_write_ready(args.bundle),
-                              source_onboarding=source_onboarding),
+                              source_onboarding=source_onboarding, source_manager_ids=source_managers),
         socket_group=args.socket_group,
     )
 

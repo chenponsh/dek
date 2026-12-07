@@ -100,10 +100,11 @@ class ReviewAppTests(unittest.TestCase):
     def cookie_values(headers):
         return [value for name, value in headers if name.lower() == "set-cookie"]
 
-    def claim(self, user_id="reviewer-1", *, exp=None, kbot_allowed=True, display_name="审阅人"):
+    def claim(self, user_id="reviewer-1", *, exp=None, kbot_allowed=True, display_name="审阅人", permissions=(), identity_source="legacy"):
         payload = {
             "user_id": user_id, "display_name": display_name,
             "kbot_allowed": kbot_allowed, "exp": exp if exp is not None else self.clock_value + 28800,
+            "permissions": list(permissions), "identity_source": identity_source,
         }
         return sign_claim(payload, CLAIM_SECRET)
 
@@ -147,6 +148,25 @@ class ReviewAppTests(unittest.TestCase):
         )
         self.assertEqual(status, "403 Forbidden")
 
+    def test_review_and_source_permissions_are_independent(self):
+        self.enable_source_onboarding()
+        self.app.source_managers = frozenset({"source-1"})
+        source_session = self.authenticate("source-1")
+        self.assertEqual(self.call("/source-requests", cookie=source_session)[0], "200 OK")
+        self.assertEqual(self.call("/", cookie=source_session)[0], "403 Forbidden")
+        self.assertEqual(self.call("/source-requests", cookie=self.authenticate("reviewer-1"))[0], "403 Forbidden")
+
+        sf_source = self.authenticate(
+            "sf:source", permissions=("KB_READ", "KB_SOURCE_MANAGE"), identity_source="salesforce",
+        )
+        sf_reviewer = self.authenticate(
+            "sf:review", permissions=("KB_READ", "KB_REVIEW"), identity_source="salesforce",
+        )
+        self.assertEqual(self.call("/source-requests", cookie=sf_source)[0], "200 OK")
+        self.assertEqual(self.call("/", cookie=sf_source)[0], "403 Forbidden")
+        self.assertEqual(self.call("/", cookie=sf_reviewer)[0], "200 OK")
+        self.assertEqual(self.call("/source-requests", cookie=sf_reviewer)[0], "403 Forbidden")
+
     def test_unauthenticated_request_redirects_to_the_knowledge_base_login_bounce(self):
         status, headers, _ = self.call("/")
         self.assertEqual(status, "302 Found")
@@ -159,7 +179,7 @@ class ReviewAppTests(unittest.TestCase):
         session = self.authenticate("someone-else")
         with self.assertLogs("web.review.auth", level="WARNING") as captured:
             self.assertEqual(self.call("/", cookie=session)[0], "403 Forbidden")
-        self.assertIn("review_forbidden_not_a_reviewer user_id=someone-else", " ".join(captured.output))
+        self.assertIn("review_forbidden_no_business_permission user_id=someone-else", " ".join(captured.output))
         self.assertEqual(self.call("/decision", method="POST", cookie=session, origin=REVIEW_ORIGIN)[0], "403 Forbidden")
 
     def test_expired_claim_is_rejected(self):

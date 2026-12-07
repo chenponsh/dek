@@ -30,7 +30,7 @@ python3 -m http.server 9120 --bind 127.0.0.1 --directory /tmp/dek-web-candidate
 
 ## 身份认证边界
 
-`web.auth` 定义了短期签名授权声明：只有 `kbot_allowed=true` 的有效员工声明才放行，缺失、篡改、过期或无 Kbot 权限均拒绝。`web.app` 与 `web.dingtalk_gateway` 已实现只读 WSGI 服务、OAuth 跳转、一次性 state、回调换取身份、安全 Cookie、企业校验、路径穿越防护，以及 Kbot 应用可使用范围校验：
+`web.auth` 定义了短期签名授权声明：只有 `kbot_allowed=true` 的有效员工声明才放行，缺失、篡改、过期或无 Kbot 权限均拒绝。`web.app` 与 `web.dingtalk_gateway` 已实现只读 WSGI 服务、OAuth 跳转、一次性 state、回调换取身份、安全 Cookie、企业校验、路径穿越防护，以及 Kbot 应用可使用范围校验。Salesforce 小程序门户的可选接入协议和独立业务权限见 [`SALESFORCE_PORTAL.md`](SALESFORCE_PORTAL.md)：
 
 1. 钉钉客户端内免登或浏览器扫码登录；
 2. 向钉钉服务端验证身份；

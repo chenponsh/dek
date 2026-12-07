@@ -30,6 +30,23 @@ class AuthBoundaryTests(unittest.TestCase):
         self.assertEqual(decision.user_id, "staff-1")
         self.assertEqual(decision.display_name, "张三")
 
+    def test_salesforce_permissions_are_strict_and_admin_implies_every_capability(self):
+        token = sign_claim({
+            "user_id": "sf-1", "display_name": "李四", "kbot_allowed": True,
+            "permissions": ["KB_READ", "KB_ADMIN"], "identity_source": "salesforce",
+            "exp": self.now + 60,
+        }, self.secret)
+        decision = authorize_claim(token, self.secret, now=self.now)
+        self.assertTrue(decision.allowed)
+        self.assertTrue(decision.has("KB_REVIEW"))
+        self.assertEqual(decision.identity_source, "salesforce")
+
+        invalid = sign_claim({
+            "user_id": "sf-1", "kbot_allowed": True,
+            "permissions": ["KB_READ", "SHELL_ACCESS"], "exp": self.now + 60,
+        }, self.secret)
+        self.assertEqual(authorize_claim(invalid, self.secret, now=self.now).reason, "invalid")
+
 
 if __name__ == "__main__":
     unittest.main()

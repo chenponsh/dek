@@ -287,6 +287,9 @@ class DingTalkGateway:
         expires = now + 8 * 3600
         nick = user.get("nick")
         display_name = nick if isinstance(nick, str) and nick else "同事"
-        claim = sign_claim({"user_id": str(user_id), "display_name": display_name, "kbot_allowed": True, "exp": expires}, self.claim_secret) if self.claim_secret else ""
+        claim = sign_claim({
+            "user_id": str(user_id), "display_name": display_name,
+            "kbot_allowed": True, "exp": expires, "identity_source": "dingtalk",
+        }, self.claim_secret) if self.claim_secret else ""
         exact_enterprise_id = str(enterprise_user_id) if enterprise_user_id is not None else None
         return LoginResult(str(user_id), display_name, return_path, claim, expires, exact_enterprise_id)

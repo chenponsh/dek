@@ -22,6 +22,7 @@ from .auth import authorize_claim
 from .dingtalk_gateway import DingTalkClient, DingTalkGateway, LoginError, MemoryStateStore
 from .chat import ChatHistoryError, ChatHistoryStore, ChatRateLimiter, ChatUnavailable, HermesChatClient
 from .personal_documents import DocumentError, MAX_FILE_BYTES, store_from_environment
+from .salesforce_portal import PortalLoginError, SalesforceOIDCClient, SalesforcePortalGateway
 
 
 auth_logger = logging.getLogger("web.auth")
@@ -90,6 +91,33 @@ def generation_proof_secret(environment) -> str:
     return Path(path).read_text(encoding="utf-8").strip()
 
 
+def make_salesforce_gateway(environment, claim_secret: bytes):
+    """Build the optional portal bridge only when Salesforce is configured."""
+    client_id = environment.get("DEK_SF_CLIENT_ID", "").strip()
+    configured = any(str(environment.get(name, "")).strip() for name in (
+        "DEK_SF_AUTHORIZE_URL", "DEK_SF_TOKEN_URL", "DEK_SF_USERINFO_URL",
+        "DEK_SF_REDIRECT_URI", "DEK_SF_CLIENT_SECRET", "DEK_SF_CLIENT_SECRET_FILE",
+    ))
+    if not client_id and not configured:
+        return None
+    required = ("DEK_SF_CLIENT_ID", "DEK_SF_AUTHORIZE_URL", "DEK_SF_TOKEN_URL", "DEK_SF_USERINFO_URL", "DEK_SF_REDIRECT_URI")
+    missing = [name for name in required if not str(environment.get(name, "")).strip()]
+    secret_path = str(environment.get("DEK_SF_CLIENT_SECRET_FILE", "")).strip()
+    client_secret = Path(secret_path).read_text(encoding="utf-8").strip() if secret_path else str(environment.get("DEK_SF_CLIENT_SECRET", "")).strip()
+    if not client_secret:
+        missing.append("DEK_SF_CLIENT_SECRET_FILE")
+    if missing:
+        raise ValueError("incomplete Salesforce portal configuration: " + ",".join(missing))
+    client = SalesforceOIDCClient(
+        client_id, client_secret, environment["DEK_SF_TOKEN_URL"], environment["DEK_SF_USERINFO_URL"],
+        permission_claim=str(environment.get("DEK_SF_PERMISSION_CLAIM", "dek_permissions")),
+    )
+    return SalesforcePortalGateway(
+        client_id, environment["DEK_SF_AUTHORIZE_URL"], environment["DEK_SF_REDIRECT_URI"],
+        claim_secret, client, MemoryStateStore(), scope=str(environment.get("DEK_SF_SCOPE", "openid profile")),
+    )
+
+
 class ActiveSite:
     """Atomically pins one immutable release for the duration of one request."""
     def __init__(self, active_path: Path, releases_root: Path, maximum: int = 8 * 1024 * 1024):
@@ -141,7 +169,7 @@ FRONTEND_ASSETS=frozenset({"/assets/style.css","/assets/app.js","/assets/search.
 
 
 class KnowledgeApp:
-    def __init__(self, site_root: Path, gateway: DingTalkGateway, claim_secret: bytes, clock=time.time, generation_proof_secret: str = "", boot_nonce: str = "", release_sha256: str = "", chat_client=None, chat_limiter=None, chat_history=None, document_store=None, document_uploaders=frozenset(), internal_api_key: str = ""):
+    def __init__(self, site_root: Path, gateway: DingTalkGateway, claim_secret: bytes, clock=time.time, generation_proof_secret: str = "", boot_nonce: str = "", release_sha256: str = "", chat_client=None, chat_limiter=None, chat_history=None, document_store=None, document_uploaders=frozenset(), internal_api_key: str = "", salesforce_gateway=None):
         self.active_site = site_root if isinstance(site_root, ActiveSite) else None
         self.root = None if self.active_site else Path(site_root).resolve(strict=True)
         self.gateway=gateway; self.secret=claim_secret; self.clock=clock
@@ -154,6 +182,7 @@ class KnowledgeApp:
         self.document_store = document_store
         self.document_uploaders = frozenset(document_uploaders)
         self.internal_api_key = internal_api_key
+        self.salesforce_gateway = salesforce_gateway
     def _same_origin(self,environ):
         expected = urlsplit(self.gateway.redirect_uri)
         return environ.get("HTTP_ORIGIN") == f"{expected.scheme}://{expected.netloc}"
@@ -223,6 +252,38 @@ class KnowledgeApp:
         cookie=SimpleCookie(); cookie.load(environ.get("HTTP_COOKIE", ""))
         browser_morsel=cookie.get("dek_oauth_browser")
         browser_id=browser_morsel.value if browser_morsel else ""
+        sf_morsel=cookie.get("dek_sf_browser")
+        sf_browser_id=sf_morsel.value if sf_morsel else ""
+        if path=="/auth/salesforce/start":
+            if (environ.get("REQUEST_METHOD") or "GET")!="GET":
+                return self._response(start,"405 Method Not Allowed",b"Method Not Allowed",[("Allow","GET")])
+            if self.salesforce_gateway is None:
+                return self._response(start,"404 Not Found",b"Not found")
+            next_path=parse_qs(environ.get("QUERY_STRING","")).get("next",["/"])[0]
+            if not isinstance(next_path,str) or not next_path.startswith("/") or next_path.startswith("//"):
+                next_path="/"
+            if not sf_browser_id: sf_browser_id=secrets.token_urlsafe(32)
+            binding_cookie=f"dek_sf_browser={sf_browser_id}; Path=/auth/salesforce; Max-Age=300; HttpOnly; Secure; SameSite=Lax"
+            location=self.salesforce_gateway.login_url(next_path,browser_id=sf_browser_id,now=int(self.clock()))
+            return self._response(start,"302 Found",headers=[("Location",location),("Set-Cookie",binding_cookie),("Cache-Control","no-store")])
+        if path=="/auth/salesforce/callback":
+            if (environ.get("REQUEST_METHOD") or "GET")!="GET":
+                return self._response(start,"405 Method Not Allowed",b"Method Not Allowed",[("Allow","GET")])
+            if self.salesforce_gateway is None:
+                return self._response(start,"404 Not Found",b"Not found")
+            q=parse_qs(environ.get("QUERY_STRING", ""))
+            try:
+                result=self.salesforce_gateway.callback(
+                    q.get("code",[""])[0],q.get("state",[""])[0],
+                    browser_id=sf_browser_id,now=int(self.clock()),
+                )
+            except PortalLoginError as error:
+                auth_logger.warning("salesforce_callback_failed reason=%s",str(error))
+                return self._response(start,"403 Forbidden",b"Forbidden",[("Content-Type","text/plain")])
+            session_cookie=f"dek_session={result.claim}; Path=/; Max-Age=28800; HttpOnly; Secure; SameSite=Lax"
+            clear_binding_cookie="dek_sf_browser=; Path=/auth/salesforce; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
+            return_location=quote(result.return_path,safe="/%:@?&=+$,;~-._")
+            return self._response(start,"302 Found",headers=[("Location",return_location),("Set-Cookie",session_cookie),("Set-Cookie",clear_binding_cookie),("Cache-Control","no-store")])
         if path=="/auth/callback":
             q=parse_qs(environ.get("QUERY_STRING", ""))
             try: result=self.gateway.callback(q.get("code",[""])[0],q.get("state",[""])[0],browser_id=browser_id)
@@ -392,7 +453,9 @@ def main():
     except DocumentError as error: raise SystemExit(str(error)) from error
     uploaders=frozenset(value.strip() for value in os.environ.get("DEK_DOCUMENT_UPLOADER_IDS","").split(",") if value.strip())
     if documents is not None and not uploaders: raise SystemExit("Qiniu documents require DEK_DOCUMENT_UPLOADER_IDS")
-    app=KnowledgeApp(site,gateway,secret,generation_proof_secret=generation_proof_secret(os.environ),chat_client=chat,chat_history=history,document_store=documents,document_uploaders=uploaders,internal_api_key=os.environ['API_SERVER_KEY'])
+    try: salesforce_gateway=make_salesforce_gateway(os.environ,secret)
+    except (OSError,ValueError) as error: raise SystemExit(str(error)) from error
+    app=KnowledgeApp(site,gateway,secret,generation_proof_secret=generation_proof_secret(os.environ),chat_client=chat,chat_history=history,document_store=documents,document_uploaders=uploaders,internal_api_key=os.environ['API_SERVER_KEY'],salesforce_gateway=salesforce_gateway)
     with make_server(a.host,a.port,app,server_class=ThreadingWSGIServer) as server: server.serve_forever()
 
 if __name__=='__main__': main()
