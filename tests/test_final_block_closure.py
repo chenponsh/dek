@@ -7,6 +7,7 @@ import unittest
 import hashlib
 import io
 import tarfile
+import yaml
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -394,6 +395,20 @@ class RollbackSymlinkTests(unittest.TestCase):
 
 
 class QaStagingContractTests(unittest.TestCase):
+    def test_profile_atomic_replacement_preserves_existing_owner(self):
+        from deploy.qa_profile import _atomic_yaml
+
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "config.yaml"
+            target.write_text("old: true\n", encoding="utf-8")
+            details = target.stat()
+            with patch("deploy.qa_profile.os.chown") as chown:
+                _atomic_yaml(target, {"new": True})
+            chown.assert_called_once_with(
+                target, details.st_uid, details.st_gid, follow_symlinks=False,
+            )
+            self.assertEqual({"new": True}, yaml.safe_load(target.read_text(encoding="utf-8")))
+
     def test_runbook_uses_fresh_python312_runtime_and_defers_atomic_switch(self):
         text = Path("deploy/PRODUCTION_ROLLOUT.md").read_text(encoding="utf-8")
         a5 = text[text.index("Checkpoint A5b"):text.index("Checkpoint A6")]
