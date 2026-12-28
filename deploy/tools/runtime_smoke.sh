@@ -111,7 +111,7 @@ test -d "$clone/.git" || fail "review snapshot clone has no Git metadata"
 # Backlog is an operational signal, not a service-readiness failure: business
 # reviewers may intentionally leave drafts pending. Surface it together with
 # source-specific ingestion alerts.
-/usr/bin/python3 - "$clone" <<'PY'
+/usr/bin/python3 -B - "$clone" <<'PY'
 import json
 import sys
 from pathlib import Path

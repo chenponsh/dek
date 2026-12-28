@@ -858,6 +858,7 @@ class DekQaTests(unittest.TestCase):
         self.assertNotIn("ExecStartPre=", unit)
         config = (Path(__file__).parents[1] / "config" / "config.yaml").read_text(encoding="utf-8")
         self.assertIn("--generation-proof", config)
+        self.assertIn("API_SERVER_KEY: ${API_SERVER_KEY}", config)
 
     def test_profile_config_delegates_users_to_dingtalk_and_exposes_only_mcp(self):
         config = (Path(__file__).parents[1] / "config" / "config.yaml").read_text(encoding="utf-8")

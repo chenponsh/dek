@@ -433,7 +433,7 @@ class QaStagingContractTests(unittest.TestCase):
             "mcp_servers": {"dek_kb": {
                 "command": "/old/python",
                 "args": ["-m", "qa.dek_qa.mcp_server", "--index", "/var/lib/dek-qa/index/dek-kb.json"],
-                "env": {"PYTHONPATH": "/opt/dek-qa/app"},
+                "env": {"PYTHONPATH": "/opt/dek-qa/app", "API_SERVER_KEY": "${API_SERVER_KEY}"},
                 "sampling": {"enabled": False},
             }},
             "unrelated": {"keep": 7},
@@ -452,7 +452,7 @@ class QaStagingContractTests(unittest.TestCase):
             "--releases", "/var/lib/dek-activate/releases",
             "--generation-proof", "/run/dek-proofs/qa/active.json",
         ], migrated["mcp_servers"]["dek_kb"]["args"])
-        self.assertEqual({"PYTHONPATH": "/opt/dek-qa/app"}, migrated["mcp_servers"]["dek_kb"]["env"])
+        self.assertEqual({"PYTHONPATH": "/opt/dek-qa/app", "API_SERVER_KEY": "${API_SERVER_KEY}"}, migrated["mcp_servers"]["dek_kb"]["env"])
         self.assertEqual({"enabled": False}, migrated["mcp_servers"]["dek_kb"]["sampling"])
 
     def test_profile_migration_removes_every_unapproved_tool_surface(self):
@@ -508,7 +508,7 @@ class QaStagingContractTests(unittest.TestCase):
                     "--releases", "/var/lib/dek-activate/releases",
                     "--generation-proof", "/run/dek-proofs/qa/active.json",
                 ],
-                "env": {"PYTHONPATH": "/opt/dek-qa/app"},
+                "env": {"PYTHONPATH": "/opt/dek-qa/app", "API_SERVER_KEY": "${API_SERVER_KEY}"},
                 "sampling": {"enabled": False},
             },
         )

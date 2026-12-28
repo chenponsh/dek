@@ -29,6 +29,13 @@ MCP_ARGS = [
     "--releases", "/var/lib/dek-activate/releases",
     "--generation-proof", "/run/dek-proofs/qa/active.json",
 ]
+MCP_ENV = {
+    "PYTHONPATH": "/opt/dek-qa/app",
+    # Hermes deliberately filters secrets from MCP subprocesses.  Explicitly
+    # reference the already protected systemd EnvironmentFile value without
+    # copying the secret itself into the profile YAML.
+    "API_SERVER_KEY": "${API_SERVER_KEY}",
+}
 
 QA_READ_ONLY_TOOLS = frozenset({
     "mcp__dek_kb__dek_kb_search",
@@ -156,7 +163,7 @@ def migrate_profile(source: dict, python_executable: str) -> dict:
     result["mcp_servers"] = {"dek_kb": {
         "command": python_executable,
         "args": list(MCP_ARGS),
-        "env": {"PYTHONPATH": "/opt/dek-qa/app"},
+        "env": dict(MCP_ENV),
         "sampling": {"enabled": False},
     }}
     return result
@@ -273,7 +280,7 @@ def validate_staged_with_hermes(profile_path: Path, runtime_python: str,
         raise RuntimeError("production profile is invalid")
     server = expected.get("mcp_servers", {}).get("dek_kb")
     if (not isinstance(server, dict)
-            or server.get("env") != {"PYTHONPATH": "/opt/dek-qa/app"}
+            or server.get("env") != MCP_ENV
             or not isinstance(server.get("command"), str)
             or not server["command"].startswith("/var/lib/dek-qa/venvs/")
             or not server["command"].endswith("/bin/python")):
@@ -283,7 +290,7 @@ def validate_staged_with_hermes(profile_path: Path, runtime_python: str,
     staged = copy.deepcopy(expected)
     staged_server = staged["mcp_servers"]["dek_kb"]
     staged_server["command"] = runtime_python
-    staged_server["env"] = {"PYTHONPATH": runtime_pythonpath}
+    staged_server["env"] = {**MCP_ENV, "PYTHONPATH": runtime_pythonpath}
     args = staged_server.get("args")
     if not isinstance(args, list):
         raise RuntimeError("production MCP arguments are invalid")

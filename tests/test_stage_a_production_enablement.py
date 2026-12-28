@@ -189,6 +189,7 @@ class StageARunbookTests(unittest.TestCase):
             self.assertIn(path, smoke)
         self.assertIn("RUNTIME INDEX OK:", smoke)
         self.assertIn("PIPELINE HEALTH:", smoke)
+        self.assertIn('/usr/bin/python3 -B - "$clone"', smoke)
         self.assertIn("source_failures=", smoke)
         self.assertIn('-C "$clone" bundle verify "$bundle"', smoke)
         self.assertLess(

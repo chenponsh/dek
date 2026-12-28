@@ -133,7 +133,7 @@ class A6PreCutoverAcceptanceOrderingTests(unittest.TestCase):
                 "mcp_servers": {"dek_kb": {
                     "command": "/var/lib/dek-qa/venvs/" + "a" * 64 + "/bin/python",
                     "args": ["-m", "qa.dek_qa.mcp_server"],
-                    "env": {"PYTHONPATH": "/opt/dek-qa/app"},
+                    "env": {"PYTHONPATH": "/opt/dek-qa/app", "API_SERVER_KEY": "${API_SERVER_KEY}"},
                 }},
                 "sentinel": {"must": "remain"},
             }
@@ -151,7 +151,7 @@ class A6PreCutoverAcceptanceOrderingTests(unittest.TestCase):
             rebound = observed["expected"]
             self.assertEqual(rebound, observed["parsed"])
             self.assertEqual("/stage/venv/bin/python", rebound["mcp_servers"]["dek_kb"]["command"])
-            self.assertEqual({"PYTHONPATH": "/stage/package"}, rebound["mcp_servers"]["dek_kb"]["env"])
+            self.assertEqual({"PYTHONPATH": "/stage/package", "API_SERVER_KEY": "${API_SERVER_KEY}"}, rebound["mcp_servers"]["dek_kb"]["env"])
             self.assertEqual(config["sentinel"], rebound["sentinel"])
             self.assertEqual(config, yaml.safe_load(path.read_text()))
 

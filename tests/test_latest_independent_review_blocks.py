@@ -148,7 +148,7 @@ class CandidateHermesWriteConfinementTests(unittest.TestCase):
                     "command": "/var/lib/dek-qa/venvs/" + "a" * 64 + "/bin/python",
                     "args": ["-m", "qa.dek_qa.mcp_server", "--active", "/var/lib/dek-activate/control/active.json",
                              "--releases", "/var/lib/dek-activate/releases", "--generation-proof", "/run/dek-proofs/qa/active.json"],
-                    "env": {"PYTHONPATH": "/opt/dek-qa/app"},
+                    "env": {"PYTHONPATH": "/opt/dek-qa/app", "API_SERVER_KEY": "${API_SERVER_KEY}"},
                 }},
             }), encoding="utf-8")
             state = root / "state"

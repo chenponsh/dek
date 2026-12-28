@@ -63,5 +63,6 @@ mcp_servers:
       - /run/dek-proofs/qa/active.json
     env:
       PYTHONPATH: /opt/dek-qa/app
+      API_SERVER_KEY: ${API_SERVER_KEY}
     sampling:
       enabled: false
