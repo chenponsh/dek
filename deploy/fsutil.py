@@ -33,7 +33,8 @@ def fsync_dir(path: Path, *, no_follow: bool = True) -> None:
 
 
 def atomic_write_bytes(path: Path, payload: bytes, *, mode: int, prefix: str = ".dek-atomic-",
-                       ensure_parent_mode: int | None = None, parent_no_follow: bool = True) -> None:
+                       ensure_parent_mode: int | None = None, parent_no_follow: bool = True,
+                       owner: tuple[int, int] | None = None) -> None:
     """Durably replace `path` with `payload` via same-directory tempfile + rename.
 
     The previous content (if any) remains intact and readable for the entire
@@ -51,8 +52,12 @@ def atomic_write_bytes(path: Path, payload: bytes, *, mode: int, prefix: str = "
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
             handle.flush()
+            if owner is not None:
+                current = os.fstat(handle.fileno())
+                if (current.st_uid, current.st_gid) != owner:
+                    os.fchown(handle.fileno(), *owner)
+            os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
-        os.chmod(temporary, mode)
         os.replace(temporary, path)
         temporary = ""
         fsync_dir(path.parent, no_follow=parent_no_follow)

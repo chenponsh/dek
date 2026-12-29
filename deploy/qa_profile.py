@@ -21,7 +21,7 @@ import yaml
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-from fsutil import atomic_write_bytes, fsync_dir
+from fsutil import atomic_write_bytes
 
 
 MCP_ARGS = [
@@ -182,15 +182,7 @@ def _atomic_yaml(path: Path, value: dict) -> None:
             raise RuntimeError("existing QA profile target is unsafe")
         owner = (details.st_uid, details.st_gid)
     payload = yaml.safe_dump(value, allow_unicode=True, sort_keys=False).encode("utf-8")
-    atomic_write_bytes(path, payload, mode=0o600, prefix=".config-", ensure_parent_mode=0o700)
-    if owner is not None:
-        os.chown(path, *owner, follow_symlinks=False)
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-        fsync_dir(path.parent)
+    atomic_write_bytes(path, payload, mode=0o600, prefix=".config-", ensure_parent_mode=0o700, owner=owner)
 
 
 def candidate_environment(profile_dir: Path, state_root: Path) -> dict[str, str]:

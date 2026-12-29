@@ -402,11 +402,12 @@ class QaStagingContractTests(unittest.TestCase):
             target = Path(temporary) / "config.yaml"
             target.write_text("old: true\n", encoding="utf-8")
             details = target.stat()
-            with patch("deploy.qa_profile.os.chown") as chown:
-                _atomic_yaml(target, {"new": True})
-            chown.assert_called_once_with(
-                target, details.st_uid, details.st_gid, follow_symlinks=False,
-            )
+            with patch("deploy.qa_profile.atomic_write_bytes", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    _atomic_yaml(target, {"new": True})
+            self.assertEqual({"old": True}, yaml.safe_load(target.read_text(encoding="utf-8")))
+            _atomic_yaml(target, {"new": True})
+            self.assertEqual((details.st_uid, details.st_gid), (target.stat().st_uid, target.stat().st_gid))
             self.assertEqual({"new": True}, yaml.safe_load(target.read_text(encoding="utf-8")))
 
     def test_runbook_uses_fresh_python312_runtime_and_defers_atomic_switch(self):
