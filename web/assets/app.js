@@ -282,7 +282,16 @@
   window.addEventListener("pageshow", event => { if (event.persisted && document.querySelector("form[data-busy='1']")) location.reload(); });
 
   const userMenu = document.querySelector(".user-menu");
+  const businessCapabilities = fetch("/review/capabilities", { credentials: "same-origin", cache: "no-store" })
+    .then(response => response.ok ? response.json() : {})
+    .catch(() => ({}));
+  const showBusinessEntries = (root) => businessCapabilities.then(capabilities => {
+    root.querySelectorAll("[data-business-capability]").forEach(entry => {
+      entry.hidden = capabilities[entry.dataset.businessCapability] !== true;
+    });
+  });
   if (userMenu) {
+    showBusinessEntries(userMenu);
     fetch(userMenu.dataset.authMe, { credentials: "same-origin", cache: "no-store" })
       .then(response => response.ok ? response.json() : Promise.reject())
       .then(data => { document.querySelector("#user-name").textContent = data.display_name || "登录信息不可用"; })
@@ -468,6 +477,13 @@
     String(text || "").replace(/\r\n/g, "\n").split("\n").forEach(line => {
       const trimmed = line.trim();
       if (!trimmed) return;
+      if (/^共享资源[：:]/.test(trimmed)) {
+        const item = document.createElement("div");
+        item.className = "chat-source";
+        item.textContent = "补充参考 · " + trimmed;
+        node.append(item);
+        return;
+      }
       const source = /^来源[：:]\s*(https?:\/\/[^\s（）()。，；]+)(.*)$/.exec(trimmed);
       if (source) {
         const item = document.createElement("div");
@@ -696,10 +712,11 @@
       const homeHref = new URL("index.html", manifestUrl).href;
       const homeLink = `<a role="treeitem" class="tree-link home-link${homeActive}" href="${homeHref}"><span class="tree-file-icon">⌂</span><span class="tree-label">首页</span></a>`;
       // Reviewer-only entries (the server refuses anyone else) follow the home link.
-      const sourcesLink = `<a role="treeitem" class="tree-link sources-link${current === "review:sources" ? " active" : ""}" href="/review/sources"><span class="tree-file-icon">▦</span><span class="tree-label">来源列表</span></a>`;
-      const sourceRequestsLink = `<a role="treeitem" class="tree-link source-requests-link" href="/review/source-requests"><span class="tree-file-icon">＋</span><span class="tree-label">新增来源</span></a>`;
+      const sourcesLink = `<a hidden data-business-capability="sources" role="treeitem" class="tree-link sources-link${current === "review:sources" ? " active" : ""}" href="/review/sources"><span class="tree-file-icon">▦</span><span class="tree-label">来源列表</span></a>`;
+      const sourceRequestsLink = `<a hidden data-business-capability="add_source" role="treeitem" class="tree-link source-requests-link" href="/review/source-requests"><span class="tree-file-icon">＋</span><span class="tree-label">新增来源</span></a>`;
       const resourcesLink = `<a role="treeitem" class="tree-link resources-link${current === "shared-resources" ? " active" : ""}" href="/shared-resources"><span class="tree-file-icon">▤</span><span class="tree-label">共享资源</span></a>`;
       nav.innerHTML = homeLink + sourcesLink + sourceRequestsLink + `<div role="tree" aria-label="知识库目录">${tree.map(node => renderNode(node)).join("")}</div>` + resourcesLink;
+      showBusinessEntries(nav);
       nav.querySelectorAll("details[data-path]").forEach(folder => {
         folder.addEventListener("toggle", () => {
           const path = folder.dataset.path;

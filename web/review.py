@@ -96,6 +96,11 @@ def list_state_query(status: str = "", page: int = 1, query: str = "", size: int
     return "?" + urlencode(params) if params else ""
 
 
+def pending_order(item: ReviewItem) -> tuple[str, str]:
+    stamp = re.search(r"(?m)^ingested_at:[ \t]*(\d{4}-\d{2}-\d{2})[ \t]*$", item.content)
+    return (stamp.group(1) if stamp else "9999-12-31", item.path)
+
+
 _WIKILINK_NAME = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
 
 
@@ -1282,6 +1287,8 @@ class ReviewService:
         all_items = self.list_items(query=query)
         status_counts = {key: sum(item.status == key for item in all_items) for key in STATUS_LABELS}
         items = [item for item in all_items if not status or item.status == status]
+        if status == "pending":
+            items.sort(key=pending_order)
         size = min(max(int(page_size), MIN_PAGE_SIZE), MAX_PAGE_SIZE)
         pages = max(1, -(-len(items) // size))
         page = min(max(1, int(page)), pages)
@@ -1324,7 +1331,8 @@ class ReviewService:
             + "</tbody></table></div>"
         )
         def page_href(number: int) -> str:
-            return f'{self.path_prefix}/{html.escape(list_state_query(status, number, query, size))}'
+            query_string = list_state_query(status, number, query, size) or "?status="
+            return f'{self.path_prefix}/{html.escape(query_string)}'
         parts = [f'<a href="{page_href(page - 1)}">上一页</a>' if page > 1 else '<span class="disabled">上一页</span>']
         for number in _page_window(page, pages):
             if number is None: parts.append('<span class="gap">…</span>')
@@ -1375,6 +1383,13 @@ class ReviewService:
             return None
         root = self._snapshot_root()
         position = list_state_query(list_status, list_page, size=list_size)
+        back_position = html.escape(position or "?status=")
+        next_pending = ""
+        if notice and list_status == "pending" and item.status != "pending":
+            remaining = self.list_items(status="pending", root=root)
+            if remaining:
+                next_item = min(remaining, key=pending_order)
+                next_pending = f' · <a href="{self.path_prefix}/item/{next_item.identity}?status=pending">处理下一条待审核</a>'
         history = self.history(item.path)
         rows = "".join(
             f"<tr><td>{html.escape(ACTION_LABEL.get(record.action, record.action))}</td>"
@@ -1437,7 +1452,7 @@ class ReviewService:
         body = (
             self._header() + self._sidebar()
             + '<div class="content">'
-            + f'<main class="review-shell review-list"><p><a href="{self.path_prefix}/{html.escape(position)}">← 返回列表</a></p><h1>{html.escape(_item_title(item))}</h1><div class="meta">{html.escape(meta)}</div>'
+            + f'<main class="review-shell review-list"><p><a href="{self.path_prefix}/{back_position}">← 返回列表</a>{next_pending}</p><h1>{html.escape(_item_title(item))}</h1><div class="meta">{html.escape(meta)}</div>'
             + self._snapshot_banner()
             + (f'<div class="notice">{html.escape(notice)}</div>' if notice else "")
             + links_block + form + history_block + '</main>'

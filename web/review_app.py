@@ -254,6 +254,18 @@ class ReviewApp:
         is_source_manager = authenticated and (
             decision.user_id in self.source_managers or decision.has("KB_SOURCE_MANAGE")
         )
+        if path == "/capabilities":
+            headers = (("Cache-Control", "no-store"),)
+            if method != "GET":
+                return self._response(start, "405 Method Not Allowed", b"Method Not Allowed", headers + (("Allow", "GET"),))
+            if not authenticated:
+                return self._response(start, "401 Unauthorized", b"Unauthorized", headers)
+            body = json.dumps({
+                "review": bool(self.reviewers and is_reviewer),
+                "sources": bool(self.reviewers and (is_reviewer or is_source_manager)),
+                "add_source": bool(self.source_onboarding is not None and is_source_manager),
+            }).encode()
+            return self._response(start, "200 OK", body, headers + (("Content-Type", "application/json"),))
         if authenticated and not (is_reviewer or is_source_manager):
             auth_logger.warning("review_forbidden_no_business_permission user_id=%s", decision.user_id)
         business_user = is_reviewer or is_source_manager
@@ -332,9 +344,11 @@ class ReviewApp:
                 return self._begin_login(start, REVIEW_PREFIX + "/")
             if not is_reviewer:
                 return self._response(start, "403 Forbidden", b"Forbidden")
-            query = parse_qs(environ.get("QUERY_STRING", ""))
+            query = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True)
             search = (query.get("q", [""])[0] or "")[:QUERY_LIMIT]
             status_filter, page, page_size = list_position(query)
+            if "status" not in query and not ({"q", "page", "page_size"} & query.keys()):
+                status_filter = "pending"
             notice = self._notice_text(query.get("notice", [""])[0])
             try:
                 body = self.service.render_list(session_id, query=search, status=status_filter, notice=notice, page=page, page_size=page_size)

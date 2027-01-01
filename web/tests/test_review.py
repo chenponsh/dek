@@ -914,8 +914,17 @@ class ReviewWorkflowTests(unittest.TestCase):
         self.assertIn('<a href="/?status=pending&amp;page=2">← 返回列表</a>', detail)
         self.assertIn('action="/decision?status=pending&amp;page=2"', detail)
         plain = self.service.render_item("opaque-session", identity.group(1)).decode("utf-8")
-        self.assertIn('<a href="/">← 返回列表</a>', plain)
+        self.assertIn('<a href="/?status=">← 返回列表</a>', plain)
         self.assertIn('action="/decision"', plain)
+
+    def test_decision_confirmation_links_to_next_pending_item(self):
+        self.decide(action="reject")
+        reviewed = next(item for item in self.service.list_items() if item.status == "rejected")
+        pending = next(item for item in self.service.list_items() if item.status == "pending")
+        detail = self.service.render_item(
+            "opaque-session", reviewed.identity, notice="处理成功", list_status="pending",
+        ).decode("utf-8")
+        self.assertIn(f'href="/item/{pending.identity}?status=pending">处理下一条待审核</a>', detail)
 
     def test_list_rows_carry_a_data_href_for_whole_row_navigation(self):
         item = self.service.list_items()[0]

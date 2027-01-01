@@ -172,6 +172,29 @@ class ReviewAppTests(unittest.TestCase):
         self.assertEqual(status, "302 Found")
         self.assertEqual(dict(headers)["Location"], REVIEW_ORIGIN + "/auth/bounce?next=" + urlencode({"next": REVIEW_PREFIX + "/"})[len("next="):])
 
+    def test_business_menu_capabilities_follow_server_permissions(self):
+        self.enable_source_onboarding()
+        self.app.source_managers = frozenset({"source-1"})
+        for user_id, expected in (
+            ("reader-1", {"review": False, "sources": False, "add_source": False}),
+            ("reviewer-1", {"review": True, "sources": True, "add_source": False}),
+            ("source-1", {"review": False, "sources": True, "add_source": True}),
+        ):
+            with self.subTest(user=user_id):
+                status, headers, body = self.call("/capabilities", cookie=self.authenticate(user_id))
+                self.assertEqual(status, "200 OK")
+                self.assertEqual(dict(headers)["Cache-Control"], "no-store")
+                self.assertEqual(json.loads(body), expected)
+        self.assertEqual(self.call("/capabilities")[0], "401 Unauthorized")
+
+    def test_review_home_defaults_to_pending_and_all_remains_selectable(self):
+        cookie = self.authenticate("reviewer-1")
+        for query, expected in (("", "pending"), ("status=", "")):
+            with self.subTest(query=query):
+                with mock.patch.object(self.app.service, "render_list", return_value=b"OK") as render:
+                    self.assertEqual(self.call("/", query=query, cookie=cookie)[0], "200 OK")
+                self.assertEqual(render.call_args.kwargs["status"], expected)
+
     def test_authenticated_non_reviewer_is_forbidden_not_redirected_again(self):
         # An outside DingTalk-authenticated user still has a valid dek_session,
         # so bouncing them back through login would loop forever. They must see
